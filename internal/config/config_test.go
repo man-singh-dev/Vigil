@@ -1,0 +1,149 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+var allKeys = []string{
+	"VIGIL_ADDR", "VIGIL_WORKERS", "VIGIL_QUEUE_SIZE", "VIGIL_SHARDS",
+	"VIGIL_OFFLINE_AFTER", "VIGIL_BATCH_SIZE", "VIGIL_BATCH_INTERVAL",
+	"VIGIL_MONGO_URI", "VIGIL_EVENT_TTL", "VIGIL_PPROF_ADDR",
+}
+
+func defaults() Config {
+	return Config{
+		Addr:          ":8080",
+		Workers:       64,
+		QueueSize:     10000,
+		Shards:        256,
+		OfflineAfter:  30 * time.Second,
+		BatchSize:     500,
+		BatchInterval: 200 * time.Millisecond,
+		MongoURI:      "mongodb://localhost:27017",
+		EventTTL:      168 * time.Hour,
+		PprofAddr:     "localhost:6060",
+	}
+}
+
+func TestLoad(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		want    func(c *Config) // edits defaults() into the expected Config
+		wantErr []string        // substrings the error must contain; nil = no error
+	}{
+		{
+			name: "no env vars uses defaults",
+		},
+		{
+			name: "all overrides",
+			env: map[string]string{
+				"VIGIL_ADDR":           ":9090",
+				"VIGIL_WORKERS":        "8",
+				"VIGIL_QUEUE_SIZE":     "100",
+				"VIGIL_SHARDS":         "16",
+				"VIGIL_OFFLINE_AFTER":  "1m",
+				"VIGIL_BATCH_SIZE":     "50",
+				"VIGIL_BATCH_INTERVAL": "1s",
+				"VIGIL_MONGO_URI":      "mongodb://db:27017",
+				"VIGIL_EVENT_TTL":      "24h",
+				"VIGIL_PPROF_ADDR":     "localhost:7070",
+			},
+			want: func(c *Config) {
+				*c = Config{
+					Addr: ":9090", Workers: 8, QueueSize: 100, Shards: 16,
+					OfflineAfter: time.Minute, BatchSize: 50, BatchInterval: time.Second,
+					MongoURI: "mongodb://db:27017", EventTTL: 24 * time.Hour,
+					PprofAddr: "localhost:7070",
+				}
+			},
+		},
+		{
+			name: "surrounding whitespace is trimmed",
+			env:  map[string]string{"VIGIL_WORKERS": " 12 "},
+			want: func(c *Config) { c.Workers = 12 },
+		},
+		{
+			name:    "non-number count",
+			env:     map[string]string{"VIGIL_WORKERS": "abc"},
+			wantErr: []string{`VIGIL_WORKERS="abc"`},
+		},
+		{
+			name:    "zero count",
+			env:     map[string]string{"VIGIL_SHARDS": "0"},
+			wantErr: []string{`VIGIL_SHARDS="0"`},
+		},
+		{
+			name:    "negative count",
+			env:     map[string]string{"VIGIL_QUEUE_SIZE": "-5"},
+			wantErr: []string{`VIGIL_QUEUE_SIZE="-5"`},
+		},
+		{
+			name:    "duration without unit",
+			env:     map[string]string{"VIGIL_OFFLINE_AFTER": "30"},
+			wantErr: []string{`VIGIL_OFFLINE_AFTER="30"`},
+		},
+		{
+			name:    "zero duration",
+			env:     map[string]string{"VIGIL_BATCH_INTERVAL": "0s"},
+			wantErr: []string{`VIGIL_BATCH_INTERVAL="0s"`},
+		},
+		{
+			name:    "negative duration",
+			env:     map[string]string{"VIGIL_EVENT_TTL": "-1h"},
+			wantErr: []string{`VIGIL_EVENT_TTL="-1h"`},
+		},
+		{
+			name: "multiple errors are all reported",
+			env: map[string]string{
+				"VIGIL_WORKERS":    "lots",
+				"VIGIL_BATCH_SIZE": "0",
+				"VIGIL_EVENT_TTL":  "forever",
+			},
+			wantErr: []string{"VIGIL_WORKERS", "VIGIL_BATCH_SIZE", "VIGIL_EVENT_TTL"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Blank every key so the real environment can't leak in.
+			// t.Setenv restores the original values when the test ends.
+			for _, k := range allKeys {
+				t.Setenv(k, "")
+			}
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+
+			got, err := Load()
+
+			if tt.wantErr != nil {
+				if err == nil {
+					t.Fatalf("Load() error = nil, want error containing %v", tt.wantErr)
+				}
+				for _, s := range tt.wantErr {
+					if !strings.Contains(err.Error(), s) {
+						t.Errorf("error %q does not contain %q", err, s)
+					}
+				}
+				if got != (Config{}) {
+					t.Errorf("Load() returned non-zero Config on error: %+v", got)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Load() unexpected error: %v", err)
+			}
+			want := defaults()
+			if tt.want != nil {
+				tt.want(&want)
+			}
+			if got != want {
+				t.Errorf("Load() =\n %+v\nwant\n %+v", got, want)
+			}
+		})
+	}
+}

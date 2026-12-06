@@ -167,6 +167,7 @@ Responses: `202 Accepted`, `400 Bad Request`, `429 Too Many Requests`.
 
 ```json
 {
+  "event_id": "evt-7f3a9c2e",
   "camera_id": "cam-000123",
   "type": "motion_detected",
   "ts": "2026-11-26T10:00:01Z",
