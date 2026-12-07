@@ -42,7 +42,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) (status int, ms
 		return status, msg, false
 	}
 
-	// A second Decode must hit EOF anything else means extra data after the first object 
+	// A second Decode must hit EOF anything else means extra data after the first object
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {

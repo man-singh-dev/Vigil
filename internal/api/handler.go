@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// handler holds the dependencies Vigil's HTTP endpoints need
+// Handler holds the dependencies Vigil's HTTP endpoints need
 type Handler struct {
 	now func() time.Time // the clock; tests replace it with a fixed time
 }
@@ -20,6 +20,7 @@ func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.handleHealthz)
 	mux.HandleFunc("POST /v1/heartbeat", h.handleHeartbeat)
+	mux.HandleFunc("POST /v1/events", h.handleEvent)
 	return mux
 }
 
