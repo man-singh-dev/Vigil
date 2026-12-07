@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-
 var now = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
 func TestHeartbeatValidate(t *testing.T) {

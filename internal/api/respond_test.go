@@ -82,11 +82,12 @@ func TestWriteError(t *testing.T) {
 func TestWriteJSONEncodeFailure(t *testing.T) {
 	rec := httptest.NewRecorder()
 	// channels can't be encoded as JSON,so Encode returns an error
-	writeJSON(rec, http.StatusOK, make(chan int))
+	writeJSON(rec, http.StatusAccepted, make(chan int))
 
-	// the status was already sent before encoding,so it stays 200
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want %d", rec.Code, http.StatusOK)
+	// the status was already sent before encoding, so it stays 202.
+	// using 202 (not 200) proves WriteHeader ran: a recorder defaults to 200
+	if rec.Code != http.StatusAccepted {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusAccepted)
 	}
 	// encoder builds the whole output before writing, so nothing partial is sent
 	if rec.Body.Len() != 0 {
