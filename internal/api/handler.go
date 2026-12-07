@@ -1,19 +1,25 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"time"
+)
 
 // handler holds the dependencies Vigil's HTTP endpoints need
-type Handler struct{}
+type Handler struct {
+	now func() time.Time // the clock; tests replace it with a fixed time
+}
 
 // NewHandler returns a ready-to-use Handler
 func NewHandler() *Handler {
-	return &Handler{}
+	return &Handler{now: time.Now}
 }
 
 // Routes returns an http.Handler with every Vigil endpoint registered
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.handleHealthz)
+	mux.HandleFunc("POST /v1/heartbeat", h.handleHeartbeat)
 	return mux
 }
 
