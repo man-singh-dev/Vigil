@@ -2,26 +2,32 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/man-singh-dev/vigil/internal/api"
 	"github.com/man-singh-dev/vigil/internal/config"
 )
-
-// HTTP server timeouts.Without them,slow or idle clients can hold connections (and goroutines) open forever.
 const (
-	readHeaderTimeout = 5 * time.Second  // max time to receive request headers
-	readTimeout       = 10 * time.Second // max time to read the whole request
-	writeTimeout      = 10 * time.Second // max time to write the response
-	idleTimeout       = 60 * time.Second // max keep-alive wait between requests
+	readHeaderTimeout = 5 * time.Second  
+	readTimeout       = 10 * time.Second
+	writeTimeout      = 10 * time.Second
+	idleTimeout       = 60 * time.Second 
 )
 
+// shutdownTimeout is how long in-flight requests get to finish after a shutdown signal before shutdown gives up
+const shutdownTimeout = 10 * time.Second
+
 func main() {
-	// Set the logger first so every log line, including startup errors,is JSON
+	// Set the logger first so every log line, including startup errors is JSON
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
 	if err := run(); err != nil {
@@ -31,6 +37,10 @@ func main() {
 }
 
 func run() error {
+	// ctx is canceled when the process receives Ctrl+C (os.Interrupt) or SIGTERM
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -38,7 +48,6 @@ func run() error {
 
 	h := api.NewHandler()
 	srv := &http.Server{
-		Addr:              cfg.Addr,
 		Handler:           h.Routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
@@ -46,10 +55,48 @@ func run() error {
 		IdleTimeout:       idleTimeout,
 	}
 
-	slog.Info("server starting", "addr", cfg.Addr)
-	// ListenAndServe only returns on failure (e.g. port already in use).
-	if err := srv.ListenAndServe(); err != nil {
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+
+	slog.Info("server starting", "addr", ln.Addr().String())
+	return serve(ctx, srv, ln)
+}
+
+// serve runs srv on ln until ctx is canceled, then shuts down gracefully it stops accepting new connections and waits for in-flight requests
+func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
+	// Buffered so the goroutine can always send and exit, even if nobody is receiving any more  an unbuffered channel here could leak it
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ln)
+	}()
+
+	select {
+	case err := <-errCh:
+		// Serve stopped on its own before any shutdown signal
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return fmt.Errorf("serve: %w", err)
+	case <-ctx.Done():
+	}
+
+	slog.Info("shutdown started")
+	start := time.Now()
+
+	// ctx is already canceled, so Shutdown needs a fresh context of its own.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	// Shutdown makes Serve return ErrServerClosed. Receiving it confirms the Serve goroutine has finished
+	if err := <-errCh; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve: %w", err)
 	}
+
+	slog.Info("shutdown complete", "took", time.Since(start).String())
 	return nil
 }
