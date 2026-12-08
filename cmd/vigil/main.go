@@ -16,11 +16,12 @@ import (
 	"github.com/man-singh-dev/vigil/internal/api"
 	"github.com/man-singh-dev/vigil/internal/config"
 )
+
 const (
-	readHeaderTimeout = 5 * time.Second  
-	readTimeout       = 10 * time.Second
-	writeTimeout      = 10 * time.Second
-	idleTimeout       = 60 * time.Second 
+	readHeaderTimeout = 5 * time.Second  // slowloris: clients trickling headers
+	readTimeout       = 10 * time.Second // slow request bodies
+	writeTimeout      = 10 * time.Second // clients that stop reading the response
+	idleTimeout       = 60 * time.Second // idle keep-alive connections piling up
 )
 
 // shutdownTimeout is how long in-flight requests get to finish after a shutdown signal before shutdown gives up
