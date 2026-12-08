@@ -2,6 +2,9 @@ package ingest
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,5 +121,110 @@ func TestNewPoolPanics(t *testing.T) {
 			}()
 			NewPool(tt.workers, tt.queueSize, processorFunc(func(context.Context, Job) {}))
 		})
+	}
+}
+
+func TestShutdownDrainsQueue(t *testing.T) {
+	const n = 50
+	var processed atomic.Int64
+	p := NewPool(2, n, processorFunc(func(context.Context, Job) {
+		time.Sleep(time.Millisecond)
+		processed.Add(1)
+	}))
+
+	for range n {
+		if !p.TrySubmit(Job{}) {
+			t.Fatal("TrySubmit returned false before Shutdown")
+		}
+	}
+	p.Start(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if got := processed.Load(); got != n {
+		t.Errorf("processed %d jobs, want %d", got, n)
+	}
+}
+
+func TestTrySubmitAfterShutdown(t *testing.T) {
+	p := NewPool(1, 1, processorFunc(func(context.Context, Job) {}))
+	p.Start(context.Background())
+
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if p.TrySubmit(Job{}) {
+		t.Error("TrySubmit returned true after Shutdown")
+	}
+}
+
+func TestShutdownTwice(t *testing.T) {
+	p := NewPool(1, 1, processorFunc(func(context.Context, Job) {}))
+	p.Start(context.Background())
+
+	for i := range 2 {
+		if err := p.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown #%d: %v", i+1, err)
+		}
+	}
+}
+
+func TestShutdownTimeout(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	p := NewPool(1, 1, processorFunc(func(context.Context, Job) {
+		close(started)
+		<-release
+	}))
+	p.Start(context.Background())
+	p.TrySubmit(Job{})
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := p.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown = %v, want %v", err, context.DeadlineExceeded)
+	}
+
+	close(release)
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown after release: %v", err)
+	}
+}
+
+func TestTrySubmitDuringShutdown(t *testing.T) {
+	var accepted, processed atomic.Int64
+	p := NewPool(4, 10, processorFunc(func(context.Context, Job) {
+		processed.Add(1)
+	}))
+	p.Start(context.Background())
+
+	begin := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-begin
+			for range 100 {
+				if p.TrySubmit(Job{}) {
+					accepted.Add(1)
+				}
+			}
+		}()
+	}
+
+	close(begin)
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	wg.Wait()
+
+	// Every accepted job must have been drained before Shutdown returned.
+	if a, got := accepted.Load(), processed.Load(); a != got {
+		t.Errorf("accepted %d jobs but processed %d", a, got)
 	}
 }
