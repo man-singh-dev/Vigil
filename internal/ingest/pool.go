@@ -4,7 +4,10 @@ package ingest
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/man-singh-dev/vigil/internal/model"
@@ -28,6 +31,7 @@ type Pool struct {
 	workers int
 	proc    Processor
 	wg      sync.WaitGroup
+	panics  atomic.Int64
 
 	// mu makes TrySubmit's closed check and send atomic with respect to Shutdown's close, so a send can never hit a closed channel
 	mu     sync.RWMutex
@@ -49,7 +53,7 @@ func NewPool(workers, queueSize int, p Processor) *Pool {
 	}
 }
 
-// Start launches the workers. They exit when ctx is canceled (without draining)or after Shutdown, once the queue is empty
+// Start launches the workers. They exit when ctx is canceled (without draining) or after Shutdown, once the queue is empty
 func (p *Pool) Start(ctx context.Context) {
 	p.wg.Add(p.workers)
 	for range p.workers {
@@ -69,9 +73,20 @@ func (p *Pool) work(ctx context.Context) {
 			if !ok {
 				return
 			}
-			p.proc.Process(ctx, j)
+			p.process(ctx, j)
 		}
 	}
+}
+
+// process runs one job and recovers from a panic, so a single bad job can't kill the worker. It increments the panics counter and logs the panic and stack trace. The panic is not returned to the caller, so the job is effectively dropped
+func (p *Pool) process(ctx context.Context, j Job) {
+	defer func() {
+		if r := recover(); r != nil {
+			p.panics.Add(1)
+			slog.Error("processor panicked", "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	p.proc.Process(ctx, j)
 }
 
 // TrySubmit queues j without blocking. It returns false if the queue is full or the pool is shut down so callers can reject the request instead of piling up goroutines
@@ -89,7 +104,7 @@ func (p *Pool) TrySubmit(j Job) bool {
 	}
 }
 
-// Shutdown stops accepting jobs and waits for the workers to finish the queue It returns ctx.Err() if ctx expires first. It is safe to call more than once
+// Shutdown stops accepting jobs and waits for the workers to finish the queue. It returns ctx.Err() if ctx expires first. It is safe to call more than once
 func (p *Pool) Shutdown(ctx context.Context) error {
 	p.mu.Lock()
 	if !p.closed {
@@ -117,3 +132,6 @@ func (p *Pool) Len() int { return len(p.jobs) }
 
 // Cap returns the queue capacity
 func (p *Pool) Cap() int { return cap(p.jobs) }
+
+// Panics returns how many jobs have panicked since the pool was created
+func (p *Pool) Panics() int64 { return p.panics.Load() }

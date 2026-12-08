@@ -1,8 +1,11 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -226,5 +229,72 @@ func TestTrySubmitDuringShutdown(t *testing.T) {
 	// Every accepted job must have been drained before Shutdown returned.
 	if a, got := accepted.Load(), processed.Load(); a != got {
 		t.Errorf("accepted %d jobs but processed %d", a, got)
+	}
+}
+
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+func TestProcessPanicKeepsWorkerAlive(t *testing.T) {
+	logs := captureLogs(t)
+
+	var processed []string
+	p := NewPool(1, 5, processorFunc(func(_ context.Context, j Job) {
+		if j.Heartbeat.CameraID == "cam-2" {
+			panic("boom")
+		}
+		processed = append(processed, j.Heartbeat.CameraID)
+	}))
+
+	for _, id := range []string{"cam-0", "cam-1", "cam-2", "cam-3", "cam-4"} {
+		p.TrySubmit(Job{Heartbeat: &model.Heartbeat{CameraID: id}})
+	}
+	p.Start(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	want := "cam-0,cam-1,cam-3,cam-4"
+	if got := strings.Join(processed, ","); got != want {
+		t.Errorf("processed = %s, want %s", got, want)
+	}
+	if got := p.Panics(); got != 1 {
+		t.Errorf("Panics() = %d, want 1", got)
+	}
+	for _, s := range []string{"processor panicked", "panic=boom", "goroutine"} {
+		if !strings.Contains(logs.String(), s) {
+			t.Errorf("log missing %q:\n%s", s, logs)
+		}
+	}
+}
+
+func TestEveryJobPanics(t *testing.T) {
+	captureLogs(t)
+
+	const n = 10
+	p := NewPool(2, n, processorFunc(func(context.Context, Job) {
+		panic("boom")
+	}))
+	for range n {
+		p.TrySubmit(Job{})
+	}
+	p.Start(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if got := p.Panics(); got != n {
+		t.Errorf("Panics() = %d, want %d", got, n)
 	}
 }
