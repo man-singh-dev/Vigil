@@ -1,4 +1,3 @@
-// Package api contains Vigil's HTTP handlers and response helpers
 package api
 
 import (
@@ -7,7 +6,6 @@ import (
 	"net/http"
 )
 
-// errorResponse is the JSON shape of every error Vigil returns
 type errorResponse struct {
 	Error string `json:"error"`
 }
@@ -20,7 +18,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
-// writeError sends {"error": msg} with the given status code
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, errorResponse{Error: msg})
 }

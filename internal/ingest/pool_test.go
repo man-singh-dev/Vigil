@@ -64,7 +64,6 @@ func TestTrySubmitFullQueue(t *testing.T) {
 	defer close(release)
 	p.Start(ctx)
 
-	// Occupy the only worker so the queue itself can be filled exactly.
 	if !p.TrySubmit(Job{}) {
 		t.Fatal("first TrySubmit returned false")
 	}
@@ -226,7 +225,6 @@ func TestTrySubmitDuringShutdown(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Every accepted job must have been drained before Shutdown returned.
 	if a, got := accepted.Load(), processed.Load(); a != got {
 		t.Errorf("accepted %d jobs but processed %d", a, got)
 	}

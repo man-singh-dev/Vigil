@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// eventJSON builds an event body; extra is spliced in as raw JSON fields.
 func eventJSON(eventID, typ, extra string) string {
 	body := fmt.Sprintf(`{"event_id":%q,"camera_id":"cam-1","type":%q,"ts":"2026-12-01T09:59:30Z"`, eventID, typ)
 	if extra != "" {
@@ -19,7 +18,6 @@ func eventJSON(eventID, typ, extra string) string {
 	return body + "}"
 }
 
-// tooManyMeta returns a "meta" field with 17 keys (the limit is 16).
 func tooManyMeta() string {
 	pairs := make([]string, 17)
 	for i := range pairs {
@@ -37,9 +35,9 @@ func TestEvents(t *testing.T) {
 		body        string
 		reject      bool
 		wantStatus  int
-		wantKey     string // JSON key to check; "" = body is not JSON (e.g. 405)
-		wantMsg     string // substring expected in that key's value
-		wantEventID string // "" = TrySubmit must not be called
+		wantKey     string
+		wantMsg     string
+		wantEventID string
 	}{
 		{
 			name:        "valid event",

@@ -18,9 +18,9 @@ func TestHeartbeat(t *testing.T) {
 		body         string
 		reject       bool
 		wantStatus   int
-		wantKey      string // "status" for success, "error" for failures
-		wantMsg      string // substring expected in that key's value
-		wantCameraID string // "" = TrySubmit must not be called
+		wantKey      string
+		wantMsg      string
+		wantCameraID string
 	}{
 		{
 			name:         "valid",

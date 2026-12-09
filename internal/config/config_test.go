@@ -31,8 +31,8 @@ func TestLoad(t *testing.T) {
 	tests := []struct {
 		name    string
 		env     map[string]string
-		want    func(c *Config) // edits defaults() into the expected Config
-		wantErr []string        // substrings the error must contain; nil = no error
+		want    func(c *Config)
+		wantErr []string
 	}{
 		{
 			name: "no env vars uses defaults",
@@ -108,8 +108,6 @@ func TestLoad(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Blank every key so the real environment can't leak in.
-			// t.Setenv restores the original values when the test ends.
 			for _, k := range allKeys {
 				t.Setenv(k, "")
 			}

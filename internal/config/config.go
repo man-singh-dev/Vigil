@@ -1,4 +1,3 @@
-// Package config loads Vigil's settings from environment variables.
 package config
 
 import (
@@ -10,7 +9,6 @@ import (
 	"time"
 )
 
-// Config holds every setting Vigil needs at startup
 type Config struct {
 	Addr          string
 	Workers       int
@@ -24,8 +22,6 @@ type Config struct {
 	PprofAddr     string
 }
 
-// Load reads the configuration from the environment Unset or empty variables fall back to the defaults documented in the README
-// If any value is invalid..Load returns an error listing every problem
 func Load() (Config, error) {
 	var l loader
 	cfg := Config{
@@ -50,7 +46,6 @@ type loader struct {
 	errs []error
 }
 
-// lookup returns the trimmed value of key,or""if it is unset
 func lookup(key string) string {
 	return strings.TrimSpace(os.Getenv(key))
 }

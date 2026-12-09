@@ -7,7 +7,6 @@ import (
 	"github.com/man-singh-dev/vigil/internal/model"
 )
 
-// handleEvent accepts something that happened on a camera, e.g. motion detected.
 func (h *Handler) handleEvent(w http.ResponseWriter, r *http.Request) {
 	var ev model.Event
 	if status, msg, ok := decodeJSON(w, r, &ev); !ok {

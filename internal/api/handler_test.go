@@ -31,8 +31,8 @@ func TestRoutes(t *testing.T) {
 		method     string
 		path       string
 		wantStatus int
-		wantBody   map[string]string // nil = don't check the body
-		wantAllow  string            // "" = don't check the Allow header
+		wantBody   map[string]string
+		wantAllow  string
 	}{
 		{
 			name:       "GET healthz",

@@ -68,7 +68,6 @@ func TestWriteError(t *testing.T) {
 			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 				t.Errorf("Content-Type = %q, want application/json", ct)
 			}
-			// decode into a map so we also check the exact key name "error"
 			var got map[string]string
 			if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 				t.Fatalf("decode body: %v (body: %q)", err, rec.Body.String())
@@ -81,15 +80,11 @@ func TestWriteError(t *testing.T) {
 }
 func TestWriteJSONEncodeFailure(t *testing.T) {
 	rec := httptest.NewRecorder()
-	// channels can't be encoded as JSON,so Encode returns an error
 	writeJSON(rec, http.StatusAccepted, make(chan int))
 
-	// the status was already sent before encoding, so it stays 202.
-	// using 202 (not 200) proves WriteHeader ran: a recorder defaults to 200
 	if rec.Code != http.StatusAccepted {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusAccepted)
 	}
-	// encoder builds the whole output before writing, so nothing partial is sent
 	if rec.Body.Len() != 0 {
 		t.Errorf("body = %q, want empty", rec.Body.String())
 	}

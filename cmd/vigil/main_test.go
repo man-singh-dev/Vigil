@@ -9,7 +9,6 @@ import (
 )
 
 func TestServeGracefulShutdown(t *testing.T) {
-	// Port 0 asks the OS for any free port,so tests never collide
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -19,7 +18,7 @@ func TestServeGracefulShutdown(t *testing.T) {
 	srv := &http.Server{
 		ReadHeaderTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			close(started) // tell the test the request is in progress
+			close(started)
 			time.Sleep(500 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
 		}),
@@ -47,7 +46,6 @@ func TestServeGracefulShutdown(t *testing.T) {
 		respCh <- result{status: resp.StatusCode}
 	}()
 
-	// Cancel only once the handler is running, so the request is truly in flight.
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
