@@ -28,8 +28,9 @@ func TestServeGracefulShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	notReady := make(chan struct{})
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- serve(ctx, srv, ln) }()
+	go func() { serveErr <- serve(ctx, srv, ln, func() { close(notReady) }) }()
 
 	type result struct {
 		status int
@@ -73,5 +74,11 @@ func TestServeGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not return after shutdown")
+	}
+
+	select {
+	case <-notReady:
+	default:
+		t.Error("beforeShutdown was not called")
 	}
 }

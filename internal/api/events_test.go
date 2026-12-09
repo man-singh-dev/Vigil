@@ -39,7 +39,7 @@ func TestEvents(t *testing.T) {
 		wantStatus  int
 		wantKey     string // JSON key to check; "" = body is not JSON (e.g. 405)
 		wantMsg     string // substring expected in that key's value
-		wantEventID string // "" = the submitter must not be called
+		wantEventID string // "" = TrySubmit must not be called
 	}{
 		{
 			name:        "valid event",
@@ -126,8 +126,8 @@ func TestEvents(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sub := &fakeSubmitter{reject: tt.reject}
-			h := NewHandler(sub)
+			q := &fakeQueue{reject: tt.reject}
+			h := NewHandler(q)
 			h.now = func() time.Time { return fixedNow }
 
 			req := httptest.NewRequest(tt.method, "/v1/events", strings.NewReader(tt.body))
@@ -156,15 +156,15 @@ func TestEvents(t *testing.T) {
 			}
 
 			if tt.wantEventID == "" {
-				if len(sub.jobs) != 0 {
-					t.Fatalf("submitter got %d jobs, want 0", len(sub.jobs))
+				if len(q.jobs) != 0 {
+					t.Fatalf("queue got %d jobs, want 0", len(q.jobs))
 				}
 				return
 			}
-			if len(sub.jobs) != 1 {
-				t.Fatalf("submitter got %d jobs, want 1", len(sub.jobs))
+			if len(q.jobs) != 1 {
+				t.Fatalf("queue got %d jobs, want 1", len(q.jobs))
 			}
-			j := sub.jobs[0]
+			j := q.jobs[0]
 			if j.Event == nil || j.Heartbeat != nil {
 				t.Fatalf("job = %+v, want only Event set", j)
 			}

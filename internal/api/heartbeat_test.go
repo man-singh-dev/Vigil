@@ -20,7 +20,7 @@ func TestHeartbeat(t *testing.T) {
 		wantStatus   int
 		wantKey      string // "status" for success, "error" for failures
 		wantMsg      string // substring expected in that key's value
-		wantCameraID string // "" = the submitter must not be called
+		wantCameraID string // "" = TrySubmit must not be called
 	}{
 		{
 			name:         "valid",
@@ -92,8 +92,8 @@ func TestHeartbeat(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sub := &fakeSubmitter{reject: tt.reject}
-			h := NewHandler(sub)
+			q := &fakeQueue{reject: tt.reject}
+			h := NewHandler(q)
 			h.now = func() time.Time { return fixedNow }
 
 			req := httptest.NewRequest(http.MethodPost, "/v1/heartbeat", strings.NewReader(tt.body))
@@ -120,15 +120,15 @@ func TestHeartbeat(t *testing.T) {
 			}
 
 			if tt.wantCameraID == "" {
-				if len(sub.jobs) != 0 {
-					t.Fatalf("submitter got %d jobs, want 0", len(sub.jobs))
+				if len(q.jobs) != 0 {
+					t.Fatalf("queue got %d jobs, want 0", len(q.jobs))
 				}
 				return
 			}
-			if len(sub.jobs) != 1 {
-				t.Fatalf("submitter got %d jobs, want 1", len(sub.jobs))
+			if len(q.jobs) != 1 {
+				t.Fatalf("queue got %d jobs, want 1", len(q.jobs))
 			}
-			j := sub.jobs[0]
+			j := q.jobs[0]
 			if j.Heartbeat == nil || j.Event != nil {
 				t.Fatalf("job = %+v, want only Heartbeat set", j)
 			}

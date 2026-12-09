@@ -61,8 +61,9 @@ func run() error {
 	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, logProcessor{})
 	pool.Start(context.Background())
 
+	h := api.NewHandler(pool)
 	srv := &http.Server{
-		Handler:           api.NewHandler(pool).Routes(),
+		Handler:           h.Routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -70,7 +71,7 @@ func run() error {
 	}
 
 	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize)
-	serveErr := serve(ctx, srv, ln)
+	serveErr := serve(ctx, srv, ln, h.SetNotReady)
 
 	// HTTP is fully stopped here, so no new jobs can arrive while draining.
 	slog.Info("drain started", "queued", pool.Len())
@@ -97,7 +98,8 @@ func (logProcessor) Process(_ context.Context, j ingest.Job) {
 }
 
 // serve runs srv on ln until ctx is canceled, then shuts down gracefully it stops accepting new connections and waits for in-flight requests
-func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
+// beforeShutdown, if not nil, runs after ctx is canceled and before srv.Shutdown.
+func serve(ctx context.Context, srv *http.Server, ln net.Listener, beforeShutdown func()) error {
 	// Buffered so the goroutine can always send and exit, even if nobody is receiving any more  an unbuffered channel here could leak it
 	errCh := make(chan error, 1)
 	go func() {
@@ -116,6 +118,9 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 
 	slog.Info("shutdown started")
 	start := time.Now()
+	if beforeShutdown != nil {
+		beforeShutdown()
+	}
 
 	// ctx is already canceled, so Shutdown needs a fresh context of its own.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
