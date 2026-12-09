@@ -5,7 +5,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/man-singh-dev/vigil/internal/ingest"
 )
+
+type fakeSubmitter struct {
+	reject bool
+	jobs   []ingest.Job
+}
+
+func (f *fakeSubmitter) TrySubmit(j ingest.Job) bool {
+	f.jobs = append(f.jobs, j)
+	return !f.reject
+}
 
 func TestRoutes(t *testing.T) {
 	tests := []struct {
@@ -38,7 +50,7 @@ func TestRoutes(t *testing.T) {
 		},
 	}
 
-	routes := NewHandler().Routes()
+	routes := NewHandler(&fakeSubmitter{}).Routes()
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

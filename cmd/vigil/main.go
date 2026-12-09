@@ -15,6 +15,7 @@ import (
 
 	"github.com/man-singh-dev/vigil/internal/api"
 	"github.com/man-singh-dev/vigil/internal/config"
+	"github.com/man-singh-dev/vigil/internal/ingest"
 )
 
 const (
@@ -26,6 +27,9 @@ const (
 
 // shutdownTimeout is how long in-flight requests get to finish after a shutdown signal before shutdown gives up
 const shutdownTimeout = 10 * time.Second
+
+// drainTimeout bounds how long queued jobs get to finish once HTTP has stopped.
+const drainTimeout = 10 * time.Second
 
 func main() {
 	// Set the logger first so every log line, including startup errors is JSON
@@ -47,22 +51,49 @@ func run() error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	h := api.NewHandler()
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+
+	// Not the signal ctx: workers must keep running after the signal so they
+	// can drain the queue. pool.Shutdown stops them.
+	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, logProcessor{})
+	pool.Start(context.Background())
+
 	srv := &http.Server{
-		Handler:           h.Routes(),
+		Handler:           api.NewHandler(pool).Routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
 	}
 
-	ln, err := net.Listen("tcp", cfg.Addr)
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
+	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize)
+	serveErr := serve(ctx, srv, ln)
 
-	slog.Info("server starting", "addr", ln.Addr().String())
-	return serve(ctx, srv, ln)
+	// HTTP is fully stopped here, so no new jobs can arrive while draining.
+	slog.Info("drain started", "queued", pool.Len())
+	start := time.Now()
+	drainCtx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+	defer cancel()
+	if err := pool.Shutdown(drainCtx); err != nil {
+		return errors.Join(serveErr, fmt.Errorf("drain queue: %w", err))
+	}
+	slog.Info("drain complete", "took", time.Since(start).String())
+	return serveErr
+}
+
+// logProcessor is a stand-in until the registry and store exist.
+type logProcessor struct{}
+
+func (logProcessor) Process(_ context.Context, j ingest.Job) {
+	switch {
+	case j.Heartbeat != nil:
+		slog.Info("heartbeat", "camera_id", j.Heartbeat.CameraID)
+	case j.Event != nil:
+		slog.Info("event", "camera_id", j.Event.CameraID, "event_id", j.Event.EventID, "type", j.Event.Type)
+	}
 }
 
 // serve runs srv on ln until ctx is canceled, then shuts down gracefully it stops accepting new connections and waits for in-flight requests

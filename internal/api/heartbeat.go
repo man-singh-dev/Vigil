@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/man-singh-dev/vigil/internal/ingest"
 	"github.com/man-singh-dev/vigil/internal/model"
 )
 
@@ -22,13 +22,12 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, msg)
 		return
 	}
-	if err := hb.Validate(h.now()); err != nil {
+	now := h.now()
+	if err := hb.Validate(now); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	slog.Info("heartbeat received", "camera_id", hb.CameraID, "ts", hb.TS)
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+	h.enqueue(w, ingest.Job{Heartbeat: &hb, ReceivedAt: now})
 }
 
 // decodeJSON reads exactly one JSON object from the request body into dst on failure, it writes an error to w and returns false & on success it returns true
@@ -74,7 +73,7 @@ func describeDecodeError(err error) (int, string) {
 	case errors.As(err, &typeErr):
 		return http.StatusBadRequest, fmt.Sprintf("field %q has the wrong type", typeErr.Field)
 	case strings.HasPrefix(err.Error(), "json: unknown field "):
-		// encoding/json has no typed error for this, so we match the text.
+		// encoding/json has no typed error for this, so we match the text
 		field := strings.TrimPrefix(err.Error(), "json: unknown field ")
 		return http.StatusBadRequest, "unknown field " + field
 	default:

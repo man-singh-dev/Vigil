@@ -11,20 +11,33 @@ import (
 
 func TestHeartbeat(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	const valid = `{"camera_id":"cam-000123","ts":"2026-12-01T09:59:30Z"}`
 
 	tests := []struct {
-		name       string
-		body       string
-		wantStatus int
-		wantKey    string // "status" for success, "error" for failures
-		wantMsg    string // substring expected in that key's value
+		name         string
+		body         string
+		reject       bool
+		wantStatus   int
+		wantKey      string // "status" for success, "error" for failures
+		wantMsg      string // substring expected in that key's value
+		wantCameraID string // "" = the submitter must not be called
 	}{
 		{
-			name:       "valid",
-			body:       `{"camera_id":"cam-000123","ts":"2026-12-01T09:59:30Z"}`,
-			wantStatus: http.StatusAccepted,
-			wantKey:    "status",
-			wantMsg:    "accepted",
+			name:         "valid",
+			body:         valid,
+			wantStatus:   http.StatusAccepted,
+			wantKey:      "status",
+			wantMsg:      "accepted",
+			wantCameraID: "cam-000123",
+		},
+		{
+			name:         "queue full",
+			body:         valid,
+			reject:       true,
+			wantStatus:   http.StatusTooManyRequests,
+			wantKey:      "error",
+			wantMsg:      "server busy, retry later",
+			wantCameraID: "cam-000123",
 		},
 		{
 			name:       "malformed JSON",
@@ -77,16 +90,15 @@ func TestHeartbeat(t *testing.T) {
 		},
 	}
 
-	h := NewHandler()
-	h.now = func() time.Time { return fixedNow }
-	routes := h.Routes()
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			sub := &fakeSubmitter{reject: tt.reject}
+			h := NewHandler(sub)
+			h.now = func() time.Time { return fixedNow }
+
 			req := httptest.NewRequest(http.MethodPost, "/v1/heartbeat", strings.NewReader(tt.body))
 			rec := httptest.NewRecorder()
-
-			routes.ServeHTTP(rec, req)
+			h.Routes().ServeHTTP(rec, req)
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
@@ -94,12 +106,37 @@ func TestHeartbeat(t *testing.T) {
 			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 				t.Errorf("Content-Type = %q, want application/json", ct)
 			}
+			if tt.reject {
+				if ra := rec.Header().Get("Retry-After"); ra != "1" {
+					t.Errorf("Retry-After = %q, want 1", ra)
+				}
+			}
 			var got map[string]string
 			if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 				t.Fatalf("decode body: %v", err)
 			}
 			if !strings.Contains(got[tt.wantKey], tt.wantMsg) {
 				t.Errorf("body[%q] = %q, want it to contain %q", tt.wantKey, got[tt.wantKey], tt.wantMsg)
+			}
+
+			if tt.wantCameraID == "" {
+				if len(sub.jobs) != 0 {
+					t.Fatalf("submitter got %d jobs, want 0", len(sub.jobs))
+				}
+				return
+			}
+			if len(sub.jobs) != 1 {
+				t.Fatalf("submitter got %d jobs, want 1", len(sub.jobs))
+			}
+			j := sub.jobs[0]
+			if j.Heartbeat == nil || j.Event != nil {
+				t.Fatalf("job = %+v, want only Heartbeat set", j)
+			}
+			if j.Heartbeat.CameraID != tt.wantCameraID {
+				t.Errorf("CameraID = %q, want %q", j.Heartbeat.CameraID, tt.wantCameraID)
+			}
+			if !j.ReceivedAt.Equal(fixedNow) {
+				t.Errorf("ReceivedAt = %v, want %v", j.ReceivedAt, fixedNow)
 			}
 		})
 	}

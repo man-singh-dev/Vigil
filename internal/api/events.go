@@ -1,9 +1,9 @@
 package api
 
 import (
-	"log/slog"
 	"net/http"
 
+	"github.com/man-singh-dev/vigil/internal/ingest"
 	"github.com/man-singh-dev/vigil/internal/model"
 )
 
@@ -14,11 +14,10 @@ func (h *Handler) handleEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, msg)
 		return
 	}
-	if err := ev.Validate(h.now()); err != nil {
+	now := h.now()
+	if err := ev.Validate(now); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	slog.Info("event received", "camera_id", ev.CameraID, "event_id", ev.EventID, "type", ev.Type)
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+	h.enqueue(w, ingest.Job{Event: &ev, ReceivedAt: now})
 }

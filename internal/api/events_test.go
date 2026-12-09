@@ -32,28 +32,42 @@ func TestEvents(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
 	tests := []struct {
-		name       string
-		method     string
-		body       string
-		wantStatus int
-		wantKey    string // JSON key to check; "" = body is not JSON (e.g. 405)
-		wantMsg    string // substring expected in that key's value
+		name        string
+		method      string
+		body        string
+		reject      bool
+		wantStatus  int
+		wantKey     string // JSON key to check; "" = body is not JSON (e.g. 405)
+		wantMsg     string // substring expected in that key's value
+		wantEventID string // "" = the submitter must not be called
 	}{
 		{
-			name:       "valid event",
-			method:     http.MethodPost,
-			body:       eventJSON("evt-1", "motion_detected", ""),
-			wantStatus: http.StatusAccepted,
-			wantKey:    "status",
-			wantMsg:    "accepted",
+			name:        "valid event",
+			method:      http.MethodPost,
+			body:        eventJSON("evt-1", "motion_detected", ""),
+			wantStatus:  http.StatusAccepted,
+			wantKey:     "status",
+			wantMsg:     "accepted",
+			wantEventID: "evt-1",
 		},
 		{
-			name:       "valid event with meta",
-			method:     http.MethodPost,
-			body:       eventJSON("evt-2", "person_detected", `"meta":{"zone":"entrance"}`),
-			wantStatus: http.StatusAccepted,
-			wantKey:    "status",
-			wantMsg:    "accepted",
+			name:        "valid event with meta",
+			method:      http.MethodPost,
+			body:        eventJSON("evt-2", "person_detected", `"meta":{"zone":"entrance"}`),
+			wantStatus:  http.StatusAccepted,
+			wantKey:     "status",
+			wantMsg:     "accepted",
+			wantEventID: "evt-2",
+		},
+		{
+			name:        "queue full",
+			method:      http.MethodPost,
+			body:        eventJSON("evt-7", "motion_detected", ""),
+			reject:      true,
+			wantStatus:  http.StatusTooManyRequests,
+			wantKey:     "error",
+			wantMsg:     "server busy, retry later",
+			wantEventID: "evt-7",
 		},
 		{
 			name:       "missing event_id",
@@ -110,32 +124,55 @@ func TestEvents(t *testing.T) {
 		},
 	}
 
-	h := NewHandler()
-	h.now = func() time.Time { return fixedNow }
-	routes := h.Routes()
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			sub := &fakeSubmitter{reject: tt.reject}
+			h := NewHandler(sub)
+			h.now = func() time.Time { return fixedNow }
+
 			req := httptest.NewRequest(tt.method, "/v1/events", strings.NewReader(tt.body))
 			rec := httptest.NewRecorder()
-
-			routes.ServeHTTP(rec, req)
+			h.Routes().ServeHTTP(rec, req)
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d (body: %q)", rec.Code, tt.wantStatus, rec.Body.String())
 			}
-			if tt.wantKey == "" {
-				return // 405 comes from ServeMux as plain text, not our JSON
+			if tt.reject {
+				if ra := rec.Header().Get("Retry-After"); ra != "1" {
+					t.Errorf("Retry-After = %q, want 1", ra)
+				}
 			}
-			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-				t.Errorf("Content-Type = %q, want application/json", ct)
+			if tt.wantKey != "" {
+				if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+					t.Errorf("Content-Type = %q, want application/json", ct)
+				}
+				var got map[string]string
+				if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+					t.Fatalf("decode body: %v", err)
+				}
+				if !strings.Contains(got[tt.wantKey], tt.wantMsg) {
+					t.Errorf("body[%q] = %q, want it to contain %q", tt.wantKey, got[tt.wantKey], tt.wantMsg)
+				}
 			}
-			var got map[string]string
-			if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
-				t.Fatalf("decode body: %v", err)
+
+			if tt.wantEventID == "" {
+				if len(sub.jobs) != 0 {
+					t.Fatalf("submitter got %d jobs, want 0", len(sub.jobs))
+				}
+				return
 			}
-			if !strings.Contains(got[tt.wantKey], tt.wantMsg) {
-				t.Errorf("body[%q] = %q, want it to contain %q", tt.wantKey, got[tt.wantKey], tt.wantMsg)
+			if len(sub.jobs) != 1 {
+				t.Fatalf("submitter got %d jobs, want 1", len(sub.jobs))
+			}
+			j := sub.jobs[0]
+			if j.Event == nil || j.Heartbeat != nil {
+				t.Fatalf("job = %+v, want only Event set", j)
+			}
+			if j.Event.EventID != tt.wantEventID {
+				t.Errorf("EventID = %q, want %q", j.Event.EventID, tt.wantEventID)
+			}
+			if !j.ReceivedAt.Equal(fixedNow) {
+				t.Errorf("ReceivedAt = %v, want %v", j.ReceivedAt, fixedNow)
 			}
 		})
 	}
