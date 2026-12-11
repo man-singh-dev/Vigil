@@ -15,6 +15,7 @@ import (
 	"github.com/man-singh-dev/vigil/internal/api"
 	"github.com/man-singh-dev/vigil/internal/config"
 	"github.com/man-singh-dev/vigil/internal/ingest"
+	"github.com/man-singh-dev/vigil/internal/registry"
 )
 
 const (
@@ -51,7 +52,8 @@ func run() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 
-	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, logProcessor{})
+	reg := registry.New(cfg.Shards)
+	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, registryProcessor{reg: reg})
 	pool.Start(context.Background())
 
 	h := api.NewHandler(pool)
@@ -76,18 +78,8 @@ func run() error {
 	slog.Info("drain complete", "took", time.Since(start).String())
 	return serveErr
 }
-
-type logProcessor struct{}
-
-func (logProcessor) Process(_ context.Context, j ingest.Job) {
-	switch {
-	case j.Heartbeat != nil:
-		slog.Info("heartbeat", "camera_id", j.Heartbeat.CameraID)
-	case j.Event != nil:
-		slog.Info("event", "camera_id", j.Event.CameraID, "event_id", j.Event.EventID, "type", j.Event.Type)
-	}
-}
-
+	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards)
+		slog.Info("drain complete", "took", time.Since(start).String(), "cameras", reg.Len())
 func serve(ctx context.Context, srv *http.Server, ln net.Listener, beforeShutdown func()) error {
 	errCh := make(chan error, 1)
 	go func() {
