@@ -42,18 +42,32 @@ func run() error {
 	ctx, cancel := context.WithTimeout(ctx, *duration)
 	defer cancel()
 
-	slog.Info("simulation starting", "cameras", *cameras, "interval", interval.String(),
-		"target", *target, "duration", duration.String(), "event_rate", *eventRate)
+	slog.Info("simulation starting",
+		"cameras", *cameras,
+		"interval", interval.String(),
+		"target", *target,
+		"duration", duration.String(),
+		"event_rate", *eventRate)
 
 	s := NewSim(*target, *cameras)
 	start := time.Now()
 	s.Run(ctx, *cameras, *interval, *eventRate)
 
+	elapsed := time.Since(start)
+	total := s.accepted.Load() + s.rejected.Load() + s.other.Load() + s.netErrors.Load()
+	lat := s.Latencies()
+
 	slog.Info("simulation finished",
-		"took", time.Since(start).Round(time.Millisecond).String(),
+		"took", elapsed.Round(time.Millisecond).String(),
+		"requests", total,
+		"req_per_sec", int(float64(total)/elapsed.Seconds()),
 		"accepted", s.accepted.Load(),
 		"rejected", s.rejected.Load(),
 		"other", s.other.Load(),
-		"net_errors", s.netErrors.Load())
+		"net_errors", s.netErrors.Load(),
+		"p50", percentile(lat, 50).String(),
+		"p90", percentile(lat, 90).String(),
+		"p99", percentile(lat, 99).String(),
+		"max", percentile(lat, 100).String())
 	return nil
 }
