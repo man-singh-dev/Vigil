@@ -65,7 +65,7 @@ func run() error {
 		IdleTimeout:       idleTimeout,
 	}
 
-	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize)
+	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards)
 	serveErr := serve(ctx, srv, ln, h.SetNotReady)
 
 	slog.Info("drain started", "queued", pool.Len())
@@ -75,11 +75,10 @@ func run() error {
 	if err := pool.Shutdown(drainCtx); err != nil {
 		return errors.Join(serveErr, fmt.Errorf("drain queue: %w", err))
 	}
-	slog.Info("drain complete", "took", time.Since(start).String())
+	slog.Info("drain complete", "took", time.Since(start).String(), "cameras", reg.Len())
 	return serveErr
 }
-	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards)
-		slog.Info("drain complete", "took", time.Since(start).String(), "cameras", reg.Len())
+
 func serve(ctx context.Context, srv *http.Server, ln net.Listener, beforeShutdown func()) error {
 	errCh := make(chan error, 1)
 	go func() {
