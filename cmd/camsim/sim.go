@@ -27,7 +27,7 @@ type Sim struct {
 	rejected  atomic.Int64
 	other     atomic.Int64
 	netErrors atomic.Int64
-	mu 	  sync.Mutex
+	mu        sync.Mutex
 	latencies []time.Duration
 }
 
@@ -54,7 +54,7 @@ func (s *Sim) Run(ctx context.Context, cameras int, interval time.Duration, even
 }
 
 func (s *Sim) runCamera(ctx context.Context, id string, interval time.Duration, eventRate float64) {
-	start:=time.NewTimer(rand.N(interval))
+	start := time.NewTimer(rand.N(interval))
 	defer start.Stop()
 	select {
 	case <-ctx.Done():
@@ -64,12 +64,12 @@ func (s *Sim) runCamera(ctx context.Context, id string, interval time.Duration, 
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-    	var events int
-	for{
-		wait:=s.send("/v1/heartbeat", model.Heartbeat{CameraID: id, TS: time.Now().UTC()})
-		if rand.Float64()<eventRate{
+	var events int
+	for {
+		wait := s.send("/v1/heartbeat", model.Heartbeat{CameraID: id, TS: time.Now().UTC()})
+		if rand.Float64() < eventRate {
 			events++
-			wait=max(wait,s.send("/v1/events",model.Event{
+			wait = max(wait, s.send("/v1/events", model.Event{
 				EventID:  fmt.Sprintf("%s-evt-%d", id, events),
 				CameraID: id,
 				Type:     "motion_detected",
@@ -77,40 +77,41 @@ func (s *Sim) runCamera(ctx context.Context, id string, interval time.Duration, 
 			}))
 		}
 
-		if wait>0{
-			select{
+		if wait > 0 {
+			select {
 			case <-ctx.Done():
 				return
-			case<-time.After(wait):
+			case <-time.After(wait):
 			}
 		}
 
-		select{
-		case<-ctx.Done():
+		select {
+		case <-ctx.Done():
 			return
-		case<-ticker.C:
+		case <-ticker.C:
 		}
 	}
-	
+
 }
-//its puropse is to send an http request,measurr how long the server takes the respond,update statistics,and tell the caller whether it should retry later
-func (s *Sim)send(path string,v any)time.Duration {
-	body,err:=json.Marshal(v)
-	if err!=nil{
+
+// its puropse is to send an http request,measurr how long the server takes the respond,update statistics,and tell the caller whether it should retry later
+func (s *Sim) send(path string, v any) time.Duration {
+	body, err := json.Marshal(v)
+	if err != nil {
 		s.netErrors.Add(1)
 		return 0
 	}
 
-	start:=time.Now()
-	resp,err:=s.client.Post(s.target+path,"application/json", bytes.NewReader(body))
-	if err!=nil{
+	start := time.Now()
+	resp, err := s.client.Post(s.target+path, "application/json", bytes.NewReader(body))
+	if err != nil {
 		s.netErrors.Add(1)
 		return 0
 	}
-	io.Copy(io.Discard,resp.Body)
+	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	s.record(time.Since(start))
-	switch resp.StatusCode{
+	switch resp.StatusCode {
 	case http.StatusAccepted:
 		s.accepted.Add(1)
 	case http.StatusTooManyRequests:
@@ -121,23 +122,23 @@ func (s *Sim)send(path string,v any)time.Duration {
 	}
 	return 0
 }
-func (s *Sim)record(d time.Duration){
+func (s *Sim) record(d time.Duration) {
 	s.mu.Lock()
-	s.latencies=append(s.latencies,d)
+	s.latencies = append(s.latencies, d)
 	s.mu.Unlock()
 }
 
-func (s *Sim)Latencies()[]time.Duration{
+func (s *Sim) Latencies() []time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out:=slices.Clone(s.latencies)
+	out := slices.Clone(s.latencies)
 	slices.Sort(out)
 	return out
 }
-func retryAfter(header string)time.Duration{
-	secs,err:=strconv.Atoi(header)
-	if err!=nil||secs<0{
+func retryAfter(header string) time.Duration {
+	secs, err := strconv.Atoi(header)
+	if err != nil || secs < 0 {
 		return 0
 	}
-	return time.Duration(secs)*time.Second
+	return time.Duration(secs) * time.Second
 }

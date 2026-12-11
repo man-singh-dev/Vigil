@@ -2,6 +2,7 @@ package registry
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"testing"
 	"time"
@@ -135,7 +136,7 @@ func BenchmarkTouchParallel(b *testing.B) {
 		b.Run(fmt.Sprintf("shards=%d", shards), func(b *testing.B) {
 			r := New(shards)
 			b.RunParallel(func(pb *testing.PB) {
-				i := 0
+				i := rand.IntN(len(ids))
 				for pb.Next() {
 					r.Touch(ids[i%len(ids)], fixedNow)
 					i++
