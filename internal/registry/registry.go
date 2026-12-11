@@ -1,6 +1,8 @@
 package registry
 
 import (
+	"fmt"
+	"hash/fnv"
 	"sync"
 	"time"
 )
@@ -10,46 +12,76 @@ type CameraState struct {
 	LastSeen time.Time
 	Online   bool
 }
-type Registry struct {
+
+type shard struct {
 	mu      sync.RWMutex
 	cameras map[string]CameraState
 }
 
-func New() *Registry {
-	return &Registry{cameras: make(map[string]CameraState)}
+type Registry struct {
+	shards []shard
 }
-func (r *Registry) Touch(id string, at time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 
-	c, ok := r.cameras[id]
+func New(shards int) *Registry {
+	if shards < 1 {
+		panic(fmt.Sprintf("registry: shards must be at least 1, got %d", shards))
+	}
+	r := &Registry{shards: make([]shard, shards)}
+	for i := range r.shards {
+		r.shards[i].cameras = make(map[string]CameraState)
+	}
+	return r
+}
+
+func (r *Registry) shardFor(id string) *shard {
+	h := fnv.New32a()
+	h.Write([]byte(id))
+	return &r.shards[h.Sum32()%uint32(len(r.shards))]
+}
+
+func (r *Registry) Touch(id string, at time.Time) {
+	s := r.shardFor(id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	c, ok := s.cameras[id]
 	if ok && at.Before(c.LastSeen) {
 		return
 	}
-	r.cameras[id] = CameraState{CameraID: id, LastSeen: at, Online: true}
+	s.cameras[id] = CameraState{CameraID: id, LastSeen: at, Online: true}
 }
-func (r *Registry) Get(id string) (CameraState, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 
-	c, ok := r.cameras[id]
+func (r *Registry) Get(id string) (CameraState, bool) {
+	s := r.shardFor(id)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	c, ok := s.cameras[id]
 	return c, ok
 }
-func (r *Registry) List(online bool) []CameraState {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 
+func (r *Registry) List(online bool) []CameraState {
 	var out []CameraState
-	for _, c := range r.cameras {
-		if c.Online == online {
-			out = append(out, c)
+	for i := range r.shards {
+		s := &r.shards[i]
+		s.mu.RLock()
+		for _, c := range s.cameras {
+			if c.Online == online {
+				out = append(out, c)
+			}
 		}
+		s.mu.RUnlock()
 	}
 	return out
 }
 
 func (r *Registry) Len() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.cameras)
+	n := 0
+	for i := range r.shards {
+		s := &r.shards[i]
+		s.mu.RLock()
+		n += len(s.cameras)
+		s.mu.RUnlock()
+	}
+	return n
 }

@@ -10,7 +10,7 @@ import (
 var fixedNow = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
 func TestTouchAndGet(t *testing.T) {
-	r := New()
+	r := New(16)
 	r.Touch("cam-1", fixedNow)
 
 	got, ok := r.Get("cam-1")
@@ -24,7 +24,7 @@ func TestTouchAndGet(t *testing.T) {
 }
 
 func TestGetUnknown(t *testing.T) {
-	r := New()
+	r := New(16)
 	if _, ok := r.Get("nope"); ok {
 		t.Error("Get on unknown camera returned ok = true")
 	}
@@ -43,7 +43,7 @@ func TestTouchNeverGoesBackwards(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := New()
+			r := New(16)
 			r.Touch("cam-1", fixedNow)
 			r.Touch("cam-1", tt.second)
 
@@ -56,7 +56,7 @@ func TestTouchNeverGoesBackwards(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
-	r := New()
+	r := New(16)
 	r.Touch("cam-1", fixedNow)
 	r.Touch("cam-2", fixedNow)
 
@@ -69,7 +69,7 @@ func TestList(t *testing.T) {
 }
 
 func TestConcurrentTouch(t *testing.T) {
-	r := New()
+	r := New(16)
 	var wg sync.WaitGroup
 	for g := range 50 {
 		wg.Add(1)
@@ -87,5 +87,60 @@ func TestConcurrentTouch(t *testing.T) {
 
 	if got := r.Len(); got != 10 {
 		t.Errorf("Len = %d, want 10", got)
+	}
+}
+
+func TestShardForIsStable(t *testing.T) {
+	r := New(16)
+	for i := range 100 {
+		id := fmt.Sprintf("cam-%06d", i)
+		if r.shardFor(id) != r.shardFor(id) {
+			t.Fatalf("shardFor(%q) returned different shards", id)
+		}
+	}
+}
+
+func TestCamerasSpreadAcrossShards(t *testing.T) {
+	r := New(16)
+	for i := range 1000 {
+		r.Touch(fmt.Sprintf("cam-%06d", i), fixedNow)
+	}
+
+	for i := range r.shards {
+		if n := len(r.shards[i].cameras); n == 0 {
+			t.Errorf("shard %d is empty; cameras are not spread out", i)
+		}
+	}
+	if got := r.Len(); got != 1000 {
+		t.Errorf("Len = %d, want 1000", got)
+	}
+}
+
+func TestNewPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("New(0) did not panic")
+		}
+	}()
+	New(0)
+}
+
+func BenchmarkTouchParallel(b *testing.B) {
+	ids := make([]string, 10000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("cam-%06d", i)
+	}
+
+	for _, shards := range []int{1, 16, 256} {
+		b.Run(fmt.Sprintf("shards=%d", shards), func(b *testing.B) {
+			r := New(shards)
+			b.RunParallel(func(pb *testing.PB) {
+				i := 0
+				for pb.Next() {
+					r.Touch(ids[i%len(ids)], fixedNow)
+					i++
+				}
+			})
+		})
 	}
 }
