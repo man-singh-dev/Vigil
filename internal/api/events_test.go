@@ -125,7 +125,7 @@ func TestEvents(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			q := &fakeQueue{reject: tt.reject}
-			h := NewHandler(q)
+			h := NewHandler(q, nil)
 			h.now = func() time.Time { return fixedNow }
 
 			req := httptest.NewRequest(tt.method, "/v1/events", strings.NewReader(tt.body))

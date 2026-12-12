@@ -57,7 +57,7 @@ func run() error {
 	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, registryProcessor{reg: reg})
 	pool.Start(context.Background())
 
-	h := api.NewHandler(pool)
+	h := api.NewHandler(pool, reg)
 	srv := &http.Server{
 		Handler:           h.Routes(),
 		ReadHeaderTimeout: readHeaderTimeout,

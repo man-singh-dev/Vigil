@@ -56,7 +56,7 @@ func TestRoutes(t *testing.T) {
 		},
 	}
 
-	routes := NewHandler(&fakeQueue{}).Routes()
+	routes := NewHandler(&fakeQueue{}, nil).Routes()
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -126,7 +126,7 @@ func TestReadyz(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := NewHandler(&fakeQueue{queued: tt.queued, capacity: 10})
+			h := NewHandler(&fakeQueue{queued: tt.queued, capacity: 10}, nil)
 			if tt.shuttingDown {
 				h.SetNotReady()
 			}

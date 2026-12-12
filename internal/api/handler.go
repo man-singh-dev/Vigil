@@ -19,11 +19,12 @@ type Queue interface {
 type Handler struct {
 	now          func() time.Time
 	queue        Queue
+	cameras      Cameras
 	shuttingDown atomic.Bool
 }
 
-func NewHandler(q Queue) *Handler {
-	return &Handler{now: time.Now, queue: q}
+func NewHandler(q Queue, c Cameras) *Handler {
+	return &Handler{now: time.Now, queue: q, cameras: c}
 }
 
 func (h *Handler) SetNotReady() {
@@ -34,6 +35,8 @@ func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.handleHealthz)
 	mux.HandleFunc("GET /readyz", h.handleReadyz)
+	mux.HandleFunc("GET /v1/cameras/{id}", h.handleGetCamera)
+	mux.HandleFunc("GET /v1/cameras", h.handleListCameras)
 	mux.HandleFunc("POST /v1/heartbeat", h.handleHeartbeat)
 	mux.HandleFunc("POST /v1/events", h.handleEvent)
 	return mux
