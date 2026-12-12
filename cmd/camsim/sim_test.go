@@ -104,3 +104,26 @@ func TestSimRun(t *testing.T) {
 		t.Errorf("netErrors = %d, want 0", got)
 	}
 }
+
+func TestRetryAfter(t *testing.T) {
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	s := NewSim(srv.URL, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	s.Run(ctx, 1, 10*time.Millisecond, 0)
+
+	if got := requests.Load(); got != 1 {
+		t.Errorf("server got %d requests, want 1 (camera must wait Retry-After)", got)
+	}
+	if got := s.rejected.Load(); got != 1 {
+		t.Errorf("rejected = %d, want 1", got)
+	}
+}

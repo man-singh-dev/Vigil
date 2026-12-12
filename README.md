@@ -4,9 +4,9 @@
 
 **A high-throughput camera heartbeat and event ingestion service, written in Go.**
 
-Vigil is a small, focused backend that simulates the ingest layer of a Video Management System (VMS). Cameras send heartbeats and events (e.g. `motion_detected`). Vigil ingests them concurrently, tracks which cameras are online or offline, persists events to MongoDB in batches, and stays up when things go wrong.
+Vigil is a small, focused backend that simulates the ingest layer of a Video Management System (VMS). Cameras send heartbeats and events (e.g. `motion_detected`). Vigil ingests them concurrently, pushes back with `429` when it is overloaded, and records each camera's last-seen time in a sharded in-memory registry. Offline detection and batched MongoDB persistence are in progress.
 
-> **Status:** Stage 1 (ingest server, worker pool, graceful shutdown, simulator) is complete. Stage 2 is in progress: the sharded registry is built and benchmarked, but not yet wired into the server. MongoDB, offline detection and the Stage 3 reliability work are not started. Every number in this README comes from [docs/benchmarks.md](docs/benchmarks.md). Anything not measured yet is marked TBD.
+> **Status:** Stage 1 (ingest server, worker pool, graceful shutdown, simulator) is complete. Stage 2 is in progress: the sharded registry is built, benchmarked and wired into the server. MongoDB, offline detection and the Stage 3 reliability work are not started. Every number in this README comes from [docs/benchmarks.md](docs/benchmarks.md). Anything not measured yet is marked TBD.
 >
 > **Scope:** Stages 1 to 4 are the core project. Stages 5 (Kafka) and 6 (Docker/Kubernetes) are **optional extensions** that I will add only after the core is solid and measured. Sections marked _(optional)_ describe planned work, not finished work.
 
@@ -17,7 +17,7 @@ Vigil is a small, focused backend that simulates the ingest layer of a Video Man
 - **Ingest with backpressure.** `POST /v1/heartbeat` and `POST /v1/events` validate the body, push a job onto a bounded channel, and return `202`. When the channel is full, they return `429` with `Retry-After: 1` right away.
 - **Fixed worker pool with panic recovery.** A fixed number of workers drain the queue. A panicking job is recovered, logged with its stack trace and counted, and the worker keeps running.
 - **Graceful shutdown.** On SIGINT/SIGTERM, `/readyz` switches to `503`, the HTTP server finishes in-flight requests, and then the queue is drained. Each phase has a 10s timeout.
-- **Sharded registry, measured.** With 256 shards, each with its own lock, `Touch` ran at **28.0M ops/s vs 6.9M ops/s** for a single lock at 8 cores on an 8-core laptop (about 4×). On a 2-core VM, sharding was **slower** than one lock. [Details](docs/benchmarks.md). The registry is not yet wired into the server.
+- **Sharded registry, measured.** With 256 shards, each with its own lock, `Touch` ran at **28.0M ops/s vs 6.9M ops/s** for a single lock at 8 cores on an 8-core laptop (about 4×). On a 2-core VM, sharding was **slower** than one lock. [Details](docs/benchmarks.md). Workers update it for every heartbeat and event, using the server's receive time.
 - **Camera simulator.** `camsim` runs one goroutine per camera, respects `Retry-After`, and reports p50/p90/p99/max latency. End-to-end load numbers are not measured yet.
 - **Checked in CI.** `gofmt`, `go vet` and `go test -race` run on every push and pull request.
 
@@ -66,13 +66,13 @@ It is deliberately small. No Kubernetes, Kafka, auth or UI. The goal is strong f
                                                         └─────────┘
 ```
 
-**What runs today:** the simulator, the handlers, the bounded channel, the worker pool and the health endpoints. For now, workers only log each job. The sharded registry exists as a tested package (`internal/registry`) but is not connected to the workers. The batch writer, MongoDB and the offline tracker are planned.
+**What runs today:** the simulator, the handlers, the bounded channel, the worker pool and the health endpoints. Workers update the sharded registry (`internal/registry`) for every heartbeat and event. Heartbeats are no longer logged; events are still logged. The batch writer, MongoDB and the offline tracker are planned.
 
 **Request flow**
 
 1. A camera sends `POST /v1/heartbeat` or `POST /v1/events`.
 2. The handler validates the payload and tries to push it onto a **bounded channel**. If the channel is full, it returns `429 Too Many Requests` right away.
-3. A **worker pool** drains the channel. _Today each worker logs the job. Planned: update the camera's state in the **sharded in-memory registry**._
+3. A **worker pool** drains the channel. Each worker updates the camera's last-seen time in the **sharded in-memory registry**.
 4. _Planned:_ events are handed to a **batch writer**, which flushes to MongoDB by size or time interval, whichever comes first.
 5. _Planned:_ a background **health tracker** marks cameras offline if no heartbeat arrives within the timeout.
 
@@ -88,7 +88,7 @@ It is deliberately small. No Kubernetes, Kafka, auth or UI. The goal is strong f
 | Operability | Graceful shutdown: readiness off, HTTP shutdown, then queue drain | Implemented |
 | Reliability | Panic recovery in workers (logged, counted, worker keeps running) | Implemented |
 | Operability | `/healthz` (liveness) and `/readyz` (shutdown flag, queue ≥ 90% full) | Implemented |
-| Scaling | Sharded in-memory registry (FNV hash of `cameraID`) | Implemented: built and benchmarked, **not yet wired into the server** |
+| Scaling | Sharded in-memory registry (FNV hash of `cameraID`) | Implemented |
 | Proof | Camera simulator with p50/p90/p99/max latency | Implemented |
 | Storage | Batched MongoDB `InsertMany` writes, compound index on `(cameraID, timestamp)`, TTL index | Planned |
 | Registry | Offline detection | Planned |
@@ -146,7 +146,7 @@ vigil/
 go run ./cmd/vigil
 ```
 
-The server logs JSON to stdout, including one line per processed job.
+The server logs JSON to stdout, including one line per processed event.
 
 ### Run the camera simulator
 
@@ -197,7 +197,7 @@ All settings are environment variables. Invalid values (non-positive numbers, ba
 | `VIGIL_ADDR` | `:8080` | Yes | HTTP listen address |
 | `VIGIL_WORKERS` | `64` | Yes | Worker pool size |
 | `VIGIL_QUEUE_SIZE` | `10000` | Yes | Bounded queue capacity |
-| `VIGIL_SHARDS` | `256` | Parsed, not used | Number of registry shards |
+| `VIGIL_SHARDS` | `256` | Yes | Number of registry shards |
 | `VIGIL_OFFLINE_AFTER` | `30s` | Parsed, not used | Mark camera offline after this much silence |
 | `VIGIL_BATCH_SIZE` | `500` | Parsed, not used | Max events per MongoDB write |
 | `VIGIL_BATCH_INTERVAL` | `200ms` | Parsed, not used | Max wait before flushing a partial batch |
@@ -306,6 +306,8 @@ go test -race ./...      # race detector (also runs in CI)
 gofmt -l .               # must print nothing
 go vet ./...
 ```
+
+On Windows, run `.\check.ps1` before pushing; it runs the same checks as CI.
 
 Registry benchmark (quoted for PowerShell; the quotes are harmless in bash):
 
@@ -429,8 +431,8 @@ A single Vigil instance is not a 10M-camera system. Here is what I would change,
 Being upfront about these:
 
 - Nothing is persisted yet. Accepted jobs live only in the in-memory queue. They are lost on a crash, or if the 10s drain times out.
-- Workers only log each job for now. The registry is not connected, so there is no camera state and no offline detection.
-- Logging every job at INFO level will probably be a bottleneck under heavy load. Not measured yet.
+- Workers record last-seen times in the registry, but nothing marks a camera offline yet.
+- Logging every event at INFO level will probably be a bottleneck under heavy load. Not measured yet.
 - The 90% readiness threshold and the default pool and queue sizes have not been tuned against load.
 - The registry's `List` and `Len` lock one shard at a time, so they don't return a single consistent snapshot.
 - Single node only. No clustering or leader election. (Stage 6 runs it on Kubernetes, but state is still per-pod and not coordinated.)
@@ -445,7 +447,7 @@ Being upfront about these:
   - [x] Panic recovery in workers (planned for Stage 3, built in Stage 1)
 - [ ] Stage 2 (in progress)
   - [x] Sharded registry, benchmarked ([results](docs/benchmarks.md))
-  - [ ] Wire the registry into the workers
+  - [x] Wire the registry into the workers
   - [ ] Batched MongoDB writes
   - [ ] Offline detection
 - [ ] Stage 3: retries, circuit breaker, fallback buffer

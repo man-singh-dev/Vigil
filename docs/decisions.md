@@ -59,4 +59,11 @@ Decisions that are already implemented in the code. Each entry names the file wh
 **Decision:** `New(shards)` creates N shards, each a map with its own `sync.RWMutex`. A camera goes to shard `fnv32a(id) % N`. `VIGIL_SHARDS` defaults to 256.
 **Alternatives considered:** one mutex; `sync.Map`; 16 shards.
 **Result:** on an 8-core laptop, 256 shards gave about 4× the throughput of one lock at 8 cores (28.0 vs 6.9 million `Touch`/s). On a 2-core VM, sharding was slower than one lock. See [benchmarks.md](benchmarks.md).
-**Tradeoff:** `List` and `Len` must lock every shard in turn, so they don't return a single consistent snapshot. The registry is not yet wired into the server.
+**Tradeoff:** `List` and `Len` must lock every shard in turn, so they don't return a single consistent snapshot.
+
+## LastSeen uses server receive time, not the camera's ts
+
+**Context:** heartbeats and events carry a `ts` set by the camera, and camera clocks can be wrong or skewed.
+**Decision:** the handler stamps each job with `ReceivedAt` from its injected clock, and workers call `registry.Touch` with `ReceivedAt` for every heartbeat and event (`cmd/vigil/processor.go`). `TestRegistryProcessor` checks that `LastSeen` equals `ReceivedAt` even when the camera's `ts` is an hour earlier.
+**Alternatives considered:** using the camera's `ts` as `LastSeen`.
+**Tradeoff:** `LastSeen` means "when Vigil last heard from the camera", not "when the camera says it sent", and it includes queueing delay. In return, a camera with a bad clock can't look online or offline by mistake.
