@@ -33,12 +33,12 @@ func TestRegistryProcessor(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reg := registry.New(4)
+			reg := registry.New(4, 30*time.Second)
 			p := registryProcessor{reg: reg}
 
 			p.Process(context.Background(), tt.job)
 
-			got, ok := reg.Get(tt.want)
+			got, ok := reg.Get(tt.want, fixedNow)
 			if !ok {
 				t.Fatalf("%s not in registry after Process", tt.want)
 			}
@@ -53,7 +53,7 @@ func TestRegistryProcessor(t *testing.T) {
 }
 
 func TestRegistryProcessorEmptyJob(t *testing.T) {
-	reg := registry.New(4)
+	reg := registry.New(4, 30*time.Second)
 	registryProcessor{reg: reg}.Process(context.Background(), ingest.Job{})
 
 	if got := reg.Len(); got != 0 {

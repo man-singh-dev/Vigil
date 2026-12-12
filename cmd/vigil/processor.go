@@ -13,11 +13,18 @@ type registryProcessor struct {
 }
 
 func (p registryProcessor) Process(_ context.Context, j ingest.Job) {
+	var cameraID string
 	switch {
 	case j.Heartbeat != nil:
-		p.reg.Touch(j.Heartbeat.CameraID, j.ReceivedAt)
+		cameraID = j.Heartbeat.CameraID
 	case j.Event != nil:
-		p.reg.Touch(j.Event.CameraID, j.ReceivedAt)
+		cameraID = j.Event.CameraID
 		slog.Info("event", "camera_id", j.Event.CameraID, "event_id", j.Event.EventID, "type", j.Event.Type)
+	default:
+		return
+	}
+
+	if p.reg.Touch(cameraID, j.ReceivedAt) {
+		slog.Info("camera back online", "camera_id", cameraID)
 	}
 }

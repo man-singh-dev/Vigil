@@ -52,7 +52,8 @@ func run() error {
 		return fmt.Errorf("listen: %w", err)
 	}
 
-	reg := registry.New(cfg.Shards)
+	reg := registry.New(cfg.Shards, cfg.OfflineAfter)
+	go reg.RunOfflineTracker(ctx, cfg.OfflineAfter/3, time.Now)
 	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, registryProcessor{reg: reg})
 	pool.Start(context.Background())
 
@@ -65,7 +66,7 @@ func run() error {
 		IdleTimeout:       idleTimeout,
 	}
 
-	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards)
+	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards, "offline_after", cfg.OfflineAfter.String())
 	serveErr := serve(ctx, srv, ln, h.SetNotReady)
 
 	slog.Info("drain started", "queued", pool.Len())
