@@ -35,6 +35,9 @@ const mongoConnectTimeout = 5 * time.Second
 
 const mongoCloseTimeout = 5 * time.Second
 
+// ensureIndexesTimeout is longer than the connect timeout because building indexes on a large collection takes time.
+const ensureIndexesTimeout = 10 * time.Second
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
@@ -60,6 +63,13 @@ func run() error {
 		return fmt.Errorf("connect mongodb: %w", err)
 	}
 	slog.Info("mongodb connected", "db", cfg.MongoDB)
+
+	indexCtx, cancelIndex := context.WithTimeout(ctx, ensureIndexesTimeout)
+	defer cancelIndex()
+	if err := st.EnsureIndexes(indexCtx, cfg.EventTTL); err != nil {
+		return fmt.Errorf("ensure indexes: %w", err)
+	}
+	slog.Info("mongodb indexes ready", "event_ttl", cfg.EventTTL.String())
 
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {

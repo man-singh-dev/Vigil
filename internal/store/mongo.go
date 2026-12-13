@@ -12,7 +12,7 @@ import (
 // disconnectTimeout bounds cleanup after a failed ping, when the caller's ctx may already be done.
 const disconnectTimeout = 5 * time.Second
 
-// Store holds the MongoDB client and the collections Vigil writes to.
+// Store holds the MongoDB client and the collections Vigil writes to
 type Store struct {
 	client *mongo.Client
 	events *mongo.Collection
