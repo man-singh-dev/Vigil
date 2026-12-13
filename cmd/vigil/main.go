@@ -16,6 +16,7 @@ import (
 	"github.com/man-singh-dev/vigil/internal/config"
 	"github.com/man-singh-dev/vigil/internal/ingest"
 	"github.com/man-singh-dev/vigil/internal/registry"
+	"github.com/man-singh-dev/vigil/internal/store"
 )
 
 const (
@@ -28,6 +29,11 @@ const (
 const shutdownTimeout = 10 * time.Second
 
 const drainTimeout = 10 * time.Second
+
+// mongoConnectTimeout bounds the startup connect and ping; Vigil fails fast if MongoDB is down.
+const mongoConnectTimeout = 5 * time.Second
+
+const mongoCloseTimeout = 5 * time.Second
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -46,6 +52,14 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+
+	connectCtx, cancelConnect := context.WithTimeout(ctx, mongoConnectTimeout)
+	defer cancelConnect()
+	st, err := store.Connect(connectCtx, cfg.MongoURI, cfg.MongoDB)
+	if err != nil {
+		return fmt.Errorf("connect mongodb: %w", err)
+	}
+	slog.Info("mongodb connected", "db", cfg.MongoDB)
 
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -77,6 +91,12 @@ func run() error {
 		return errors.Join(serveErr, fmt.Errorf("drain queue: %w", err))
 	}
 	slog.Info("drain complete", "took", time.Since(start).String(), "cameras", reg.Len())
+
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), mongoCloseTimeout)
+	defer cancelClose()
+	if err := st.Close(closeCtx); err != nil {
+		return errors.Join(serveErr, fmt.Errorf("close mongodb: %w", err))
+	}
 	return serveErr
 }
 

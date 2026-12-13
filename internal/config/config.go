@@ -18,6 +18,7 @@ type Config struct {
 	BatchSize     int
 	BatchInterval time.Duration
 	MongoURI      string
+	MongoDB       string
 	EventTTL      time.Duration
 	PprofAddr     string
 }
@@ -33,6 +34,7 @@ func Load() (Config, error) {
 		BatchSize:     l.positiveInt("VIGIL_BATCH_SIZE", 500),
 		BatchInterval: l.positiveDuration("VIGIL_BATCH_INTERVAL", 200*time.Millisecond),
 		MongoURI:      l.str("VIGIL_MONGO_URI", "mongodb://localhost:27017"),
+		MongoDB:       l.str("VIGIL_MONGO_DB", "vigil"),
 		EventTTL:      l.positiveDuration("VIGIL_EVENT_TTL", 168*time.Hour),
 		PprofAddr:     l.str("VIGIL_PPROF_ADDR", "localhost:6060"),
 	}
