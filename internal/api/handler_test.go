@@ -150,7 +150,7 @@ func TestReadyz(t *testing.T) {
 }
 
 func TestHealthzWhileNotReady(t *testing.T) {
-	h := NewHandler(&fakeQueue{capacity: 10})
+	h := NewHandler(&fakeQueue{capacity: 10}, nil)
 	h.SetNotReady()
 	routes := h.Routes()
 
