@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 
 // disconnectTimeout bounds cleanup after a failed ping, when the caller's ctx may already be done.
 const disconnectTimeout = 5 * time.Second
+
+const duplicateKeyCode = 11000
 
 // Store holds the MongoDB client and the collections Vigil writes to
 type Store struct {
@@ -41,4 +44,33 @@ func Connect(ctx context.Context, uri, dbName string) (*Store, error) {
 // Close disconnects the client, waiting for in-use connections until ctx is done.
 func (s *Store) Close(ctx context.Context) error {
 	return s.client.Disconnect(ctx)
+}
+
+// InsertEvents writes docs in one unordered InsertMany. Duplicate events count as
+// success because they are already stored, which makes retries safe.
+func (s *Store) InsertEvents(ctx context.Context, docs []eventDoc) error {
+	if len(docs) == 0 {
+		return nil
+	}
+	_, err := s.events.InsertMany(ctx, docs, options.InsertMany().SetOrdered(false))
+	if err != nil && !onlyDuplicates(err) {
+		return fmt.Errorf("insert events: %w", err)
+	}
+	return nil
+}
+
+func onlyDuplicates(err error) bool {
+	var bwe mongo.BulkWriteException
+	if !errors.As(err, &bwe) {
+		return false
+	}
+	if bwe.WriteConcernError != nil || len(bwe.WriteErrors) == 0 {
+		return false
+	}
+	for _, we := range bwe.WriteErrors {
+		if we.Code != duplicateKeyCode {
+			return false
+		}
+	}
+	return true
 }
