@@ -38,6 +38,9 @@ const mongoCloseTimeout = 5 * time.Second
 // ensureIndexesTimeout is longer than the connect timeout because building indexes on a large collection takes time.
 const ensureIndexesTimeout = 10 * time.Second
 
+// batcherCloseTimeout leaves room for the final flushes, each bounded by the store's 5s flush timeout.
+const batcherCloseTimeout = 10 * time.Second
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
@@ -71,6 +74,9 @@ func run() error {
 	}
 	slog.Info("mongodb indexes ready", "event_ttl", cfg.EventTTL.String())
 
+	batcher := store.NewBatcher(st, cfg.BatchSize, cfg.BatchInterval)
+	batcher.Start()
+
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -78,7 +84,7 @@ func run() error {
 
 	reg := registry.New(cfg.Shards, cfg.OfflineAfter)
 	go reg.RunOfflineTracker(ctx, cfg.OfflineAfter/3, time.Now)
-	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, registryProcessor{reg: reg})
+	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, processor{reg: reg, events: batcher})
 	pool.Start(context.Background())
 
 	h := api.NewHandler(pool, reg)
@@ -101,6 +107,13 @@ func run() error {
 		return errors.Join(serveErr, fmt.Errorf("drain queue: %w", err))
 	}
 	slog.Info("drain complete", "took", time.Since(start).String(), "cameras", reg.Len())
+
+	flushCtx, cancelFlush := context.WithTimeout(context.Background(), batcherCloseTimeout)
+	defer cancelFlush()
+	if err := batcher.Close(flushCtx); err != nil {
+		return errors.Join(serveErr, fmt.Errorf("flush events: %w", err))
+	}
+	slog.Info("events stored", "written", batcher.Written(), "failed", batcher.Failed())
 
 	closeCtx, cancelClose := context.WithTimeout(context.Background(), mongoCloseTimeout)
 	defer cancelClose()
