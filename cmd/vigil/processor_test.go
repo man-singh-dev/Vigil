@@ -37,8 +37,8 @@ func TestProcessor(t *testing.T) {
 			want: "cam-1",
 		},
 		{
-			name: "event",
-			job:  ingest.Job{Event: &model.Event{EventID: "evt-1", CameraID: "cam-2", Type: "motion_detected", TS: cameraTS}, ReceivedAt: fixedNow},
+			name:       "event",
+			job:        ingest.Job{Event: &model.Event{EventID: "evt-1", CameraID: "cam-2", Type: "motion_detected", TS: cameraTS}, ReceivedAt: fixedNow},
 			want:       "cam-2",
 			wantEvents: 1,
 		},

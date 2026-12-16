@@ -74,7 +74,7 @@ func run() error {
 	}
 	slog.Info("mongodb indexes ready", "event_ttl", cfg.EventTTL.String())
 
-	batcher := store.NewBatcher(st, cfg.BatchSize, cfg.BatchInterval)
+	batcher := store.NewBatcher(st, cfg.BatchSize, cfg.BatchInterval, cfg.FlushRetries)
 	batcher.Start()
 
 	ln, err := net.Listen("tcp", cfg.Addr)
@@ -96,7 +96,7 @@ func run() error {
 		IdleTimeout:       idleTimeout,
 	}
 
-	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards, "offline_after", cfg.OfflineAfter.String())
+	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards, "offline_after", cfg.OfflineAfter.String(), "flush_retries", cfg.FlushRetries)
 	serveErr := serve(ctx, srv, ln, h.SetNotReady)
 
 	slog.Info("drain started", "queued", pool.Len())
@@ -113,7 +113,7 @@ func run() error {
 	if err := batcher.Close(flushCtx); err != nil {
 		return errors.Join(serveErr, fmt.Errorf("flush events: %w", err))
 	}
-	slog.Info("events stored", "written", batcher.Written(), "failed", batcher.Failed())
+	slog.Info("events stored", "written", batcher.Written(), "failed", batcher.Failed(), "retries", batcher.Retries())
 
 	closeCtx, cancelClose := context.WithTimeout(context.Background(), mongoCloseTimeout)
 	defer cancelClose()

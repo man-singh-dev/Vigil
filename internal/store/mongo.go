@@ -8,6 +8,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology"
 )
 
 // disconnectTimeout bounds cleanup after a failed ping, when the caller's ctx may already be done.
@@ -73,4 +74,18 @@ func onlyDuplicates(err error) bool {
 		}
 	}
 	return true
+}
+
+// IsRetryable reports whether err may go away if the write is tried again: a
+// network error, a timeout, or no reachable server. A cancelled context is not
+// retryable, because cancelling means the caller wants to stop.
+func IsRetryable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if mongo.IsNetworkError(err) || mongo.IsTimeout(err) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var sse topology.ServerSelectionError
+	return errors.As(err, &sse)
 }

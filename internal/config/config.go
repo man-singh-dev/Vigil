@@ -17,6 +17,7 @@ type Config struct {
 	OfflineAfter  time.Duration
 	BatchSize     int
 	BatchInterval time.Duration
+	FlushRetries  int
 	MongoURI      string
 	MongoDB       string
 	EventTTL      time.Duration
@@ -33,6 +34,7 @@ func Load() (Config, error) {
 		OfflineAfter:  l.positiveDuration("VIGIL_OFFLINE_AFTER", 30*time.Second),
 		BatchSize:     l.positiveInt("VIGIL_BATCH_SIZE", 500),
 		BatchInterval: l.positiveDuration("VIGIL_BATCH_INTERVAL", 200*time.Millisecond),
+		FlushRetries:  l.nonNegativeInt("VIGIL_FLUSH_RETRIES", 3),
 		MongoURI:      l.str("VIGIL_MONGO_URI", "mongodb://localhost:27017"),
 		MongoDB:       l.str("VIGIL_MONGO_DB", "vigil"),
 		EventTTL:      l.positiveDuration("VIGIL_EVENT_TTL", 168*time.Hour),
@@ -67,6 +69,19 @@ func (l *loader) positiveInt(key string, def int) int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		l.errs = append(l.errs, fmt.Errorf("%s=%q: must be a positive integer", key, raw))
+		return def
+	}
+	return n
+}
+
+func (l *loader) nonNegativeInt(key string, def int) int {
+	raw := lookup(key)
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		l.errs = append(l.errs, fmt.Errorf("%s=%q: must be 0 or a positive integer", key, raw))
 		return def
 	}
 	return n

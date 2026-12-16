@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/man-singh-dev/vigil/internal/backoff"
 	"github.com/man-singh-dev/vigil/internal/model"
 )
 
@@ -152,7 +153,7 @@ func (s *Sim) sendEvent(ctx context.Context, ev model.Event) {
 		}
 
 		if wait <= 0 {
-			wait = backoff(s.retryBase, attempt)
+			wait = backoff.Delay(s.retryBase, maxBackoff, attempt)
 		}
 		select {
 		case <-ctx.Done():
@@ -186,21 +187,6 @@ func (s *Sim) post(path string, body []byte) (outcome, time.Duration) {
 		s.other.Add(1)
 		return outcomeFailed, 0
 	}
-}
-
-// backoff doubles base for each attempt up to maxBackoff, then adds up to half
-// again as jitter so cameras rejected together don't retry together.
-func backoff(base time.Duration, attempt int) time.Duration {
-	d := base
-	for range attempt {
-		if d >= maxBackoff/2 {
-			d = maxBackoff
-			break
-		}
-		d *= 2
-	}
-	d = min(d, maxBackoff)
-	return d + rand.N(d/2+1)
 }
 
 func (s *Sim) record(d time.Duration) {

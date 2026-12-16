@@ -9,7 +9,7 @@ import (
 var allKeys = []string{
 	"VIGIL_ADDR", "VIGIL_WORKERS", "VIGIL_QUEUE_SIZE", "VIGIL_SHARDS",
 	"VIGIL_OFFLINE_AFTER", "VIGIL_BATCH_SIZE", "VIGIL_BATCH_INTERVAL",
-	"VIGIL_MONGO_URI", "VIGIL_MONGO_DB", "VIGIL_EVENT_TTL", "VIGIL_PPROF_ADDR",
+	"VIGIL_FLUSH_RETRIES", "VIGIL_MONGO_URI", "VIGIL_MONGO_DB", "VIGIL_EVENT_TTL", "VIGIL_PPROF_ADDR",
 }
 
 func defaults() Config {
@@ -21,6 +21,7 @@ func defaults() Config {
 		OfflineAfter:  30 * time.Second,
 		BatchSize:     500,
 		BatchInterval: 200 * time.Millisecond,
+		FlushRetries:  3,
 		MongoURI:      "mongodb://localhost:27017",
 		MongoDB:       "vigil",
 		EventTTL:      168 * time.Hour,
@@ -48,6 +49,7 @@ func TestLoad(t *testing.T) {
 				"VIGIL_OFFLINE_AFTER":  "1m",
 				"VIGIL_BATCH_SIZE":     "50",
 				"VIGIL_BATCH_INTERVAL": "1s",
+				"VIGIL_FLUSH_RETRIES":  "5",
 				"VIGIL_MONGO_URI":      "mongodb://db:27017",
 				"VIGIL_MONGO_DB":       "vigil_test",
 				"VIGIL_EVENT_TTL":      "24h",
@@ -57,7 +59,7 @@ func TestLoad(t *testing.T) {
 				*c = Config{
 					Addr: ":9090", Workers: 8, QueueSize: 100, Shards: 16,
 					OfflineAfter: time.Minute, BatchSize: 50, BatchInterval: time.Second,
-					MongoURI: "mongodb://db:27017", MongoDB: "vigil_test", EventTTL: 24 * time.Hour,
+					FlushRetries: 5, MongoURI: "mongodb://db:27017", MongoDB: "vigil_test", EventTTL: 24 * time.Hour,
 					PprofAddr: "localhost:7070",
 				}
 			},
@@ -66,6 +68,11 @@ func TestLoad(t *testing.T) {
 			name: "mongo database override",
 			env:  map[string]string{"VIGIL_MONGO_DB": "vigil_dev"},
 			want: func(c *Config) { c.MongoDB = "vigil_dev" },
+		},
+		{
+			name: "zero flush retries is allowed",
+			env:  map[string]string{"VIGIL_FLUSH_RETRIES": "0"},
+			want: func(c *Config) { c.FlushRetries = 0 },
 		},
 		{
 			name: "surrounding whitespace is trimmed",
@@ -86,6 +93,16 @@ func TestLoad(t *testing.T) {
 			name:    "negative count",
 			env:     map[string]string{"VIGIL_QUEUE_SIZE": "-5"},
 			wantErr: []string{`VIGIL_QUEUE_SIZE="-5"`},
+		},
+		{
+			name:    "negative flush retries",
+			env:     map[string]string{"VIGIL_FLUSH_RETRIES": "-1"},
+			wantErr: []string{`VIGIL_FLUSH_RETRIES="-1"`},
+		},
+		{
+			name:    "non-number flush retries",
+			env:     map[string]string{"VIGIL_FLUSH_RETRIES": "many"},
+			wantErr: []string{`VIGIL_FLUSH_RETRIES="many"`},
 		},
 		{
 			name:    "duration without unit",

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology"
 )
 
 func TestConnectErrors(t *testing.T) {
@@ -74,6 +75,33 @@ func TestOnlyDuplicates(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := onlyDuplicates(tt.err); got != tt.want {
 				t.Errorf("onlyDuplicates() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsRetryable(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "deadline exceeded", err: context.DeadlineExceeded, want: true},
+		{name: "wrapped deadline exceeded", err: fmt.Errorf("insert events: %w", context.DeadlineExceeded), want: true},
+		{name: "network error", err: mongo.CommandError{Labels: []string{"NetworkError"}}, want: true},
+		{name: "server selection", err: topology.ServerSelectionError{Wrapped: errors.New("no reachable servers")}, want: true},
+		{name: "canceled", err: context.Canceled, want: false},
+		{name: "wrapped canceled", err: fmt.Errorf("insert events: %w", context.Canceled), want: false},
+		{name: "server selection canceled", err: topology.ServerSelectionError{Wrapped: context.Canceled}, want: false},
+		{name: "document validation", err: mongo.WriteException{WriteErrors: []mongo.WriteError{{Code: 121}}}, want: false},
+		{name: "plain error", err: errors.New("boom"), want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsRetryable(tt.err); got != tt.want {
+				t.Errorf("IsRetryable(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}
