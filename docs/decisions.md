@@ -67,3 +67,59 @@ Decisions that are already implemented in the code. Each entry names the file wh
 **Decision:** the handler stamps each job with `ReceivedAt` from its injected clock, and workers call `registry.Touch` with `ReceivedAt` for every heartbeat and event (`cmd/vigil/processor.go`). `TestRegistryProcessor` checks that `LastSeen` equals `ReceivedAt` even when the camera's `ts` is an hour earlier.
 **Alternatives considered:** using the camera's `ts` as `LastSeen`.
 **Tradeoff:** `LastSeen` means "when Vigil last heard from the camera", not "when the camera says it sent", and it includes queueing delay. In return, a camera with a bad clock can't look online or offline by mistake.
+
+## Offline detection: derived on read, announced by a background tracker
+
+**Context:** a camera is offline when Vigil hasn't heard from it for `VIGIL_OFFLINE_AFTER` (default 30s). Queries need an accurate answer, and operators need to see the moment a camera goes offline or comes back.
+**Decision:** both. `Get` and `List` compute `Online` from `now − LastSeen <= offlineAfter` on every read, so the API is always exact. Separately, `RunOfflineTracker` checks every `offlineAfter/3` and logs `camera offline` once per transition, using a private `markedOffline` flag. `Touch` returns `backOnline`, and the processor logs `camera back online` (`internal/registry/registry.go`, `internal/registry/tracker.go`).
+**Alternatives considered:** derive on read only (exact, but nothing announces transitions); tracker only (announces, but the API could be up to one tick stale); a timer per camera (millions of timers).
+**Tradeoff:** the log line can be up to `offlineAfter/3` late, while the API is never stale. The tracker locks each shard in turn, so it competes briefly with `Touch`.
+
+## MongoDB required at startup, but not part of readiness
+
+**Context:** without MongoDB, events can't be stored.
+**Decision:** `store.Connect` pings MongoDB with a 5s timeout at startup, and Vigil exits if it fails ("fail fast"). After startup, `/readyz` does **not** check MongoDB (`cmd/vigil/main.go`, `internal/store/mongo.go`).
+**Alternatives considered:** start anyway and connect later; make `/readyz` fail when MongoDB is unreachable.
+**Tradeoff:** if MongoDB fails at runtime, every Vigil instance would go unready at once and the load balancer would have nowhere to send traffic, turning a storage problem into a full outage. Heartbeats and the registry don't need MongoDB, so Vigil stays ready, and storage failures are handled inside Vigil (counted today; retried in Stage 3).
+
+## Events stored with three indexes
+
+**Context:** events must be queryable per camera, stored once even if sent twice, and deleted after a retention period.
+**Decision:** `EnsureIndexes` creates `camera_ts` `{camera_id: 1, ts: -1}`, a unique `camera_event_unique` `{camera_id: 1, event_id: 1}`, and a TTL index `received_at_ttl` on `received_at` (`VIGIL_EVENT_TTL`, default 7 days) (`internal/store/indexes.go`). The stored shape is a separate `eventDoc`, not the API's `model.Event` (`internal/store/event.go`).
+**Alternatives considered:** unique on `event_id` alone (wrong: two cameras can produce the same ID); TTL on the camera's `ts` (a bad camera clock could keep data forever or delete it at once).
+**Tradeoff:** every insert also updates three indexes. Changing the TTL later conflicts with the existing index and needs `collMod` or a drop; `EnsureIndexes` doesn't handle that.
+
+## Batched writes: flush on size or time
+
+**Context:** one database write per event pays a network round trip for every event.
+**Decision:** the `Batcher` collects events and writes them with one `InsertMany` when it holds `VIGIL_BATCH_SIZE` events (500) or every `VIGIL_BATCH_INTERVAL` (200ms), whichever comes first. Each flush has its own 5s timeout (`internal/store/batcher.go`).
+**Alternatives considered:** one write per event; size only (a lone event could wait forever); time only (unbounded batches under load).
+**Result:** with a 2-worker, 50-slot Vigil under ~4,500 requests/s, batch size 500 gave zero rejections and batch size 1 gave 52,654. See [benchmarks.md](benchmarks.md).
+**Tradeoff:** an event can wait up to 200ms before it's written, and a hard crash (not a graceful shutdown) loses the events in the current batch.
+
+## Unordered inserts, and duplicates count as stored
+
+**Context:** cameras and clients retry, so the same event can arrive more than once.
+**Decision:** `InsertEvents` uses `InsertMany` with `ordered: false`, so one bad document doesn't stop the rest of the batch. If **every** error is a duplicate key (code 11000) and there is no write concern error, it returns nil: the event is already stored (`internal/store/mongo.go`).
+**Alternatives considered:** ordered inserts (one duplicate blocks every event after it); deduplicating in memory (lost on restart and doesn't work across instances).
+**Result:** 29,370 retries of identical events produced zero duplicates in MongoDB ([benchmarks.md](benchmarks.md)).
+**Tradeoff:** if a batch has duplicates **and** a real error, the whole batch is counted as failed, so `Failed()` can overcount.
+
+## A blocking Add as backpressure, and the shutdown order
+
+**Context:** if MongoDB slows down, events must not pile up in memory without limit.
+**Decision:** `Batcher.Add` blocks while its buffer is full. Workers then wait, the queue fills, and `TrySubmit` returns 429. Like `TrySubmit`, `Add` holds a read lock around the closed check and the send, so it never sends on a closed channel. Shutdown stops each producer before its consumer: readiness off → HTTP shutdown → pool drain → `Batcher.Close` (final flush, 10s) → MongoDB close (`cmd/vigil/main.go`).
+**Alternatives considered:** dropping events when the buffer is full; an unbounded buffer.
+**Tradeoff:** a slow database also delays heartbeats, because they share the queue. In the batch-size-1 test, heartbeats were rejected too.
+
+## Batches that fail are counted, not retried (yet)
+
+**Context:** a flush can fail if MongoDB is down or slow.
+**Decision:** the batch is logged (size and error, never the documents) and added to `Failed()`. Vigil logs `events stored` with `written` and `failed` at shutdown.
+**Tradeoff:** those events are lost. Stage 3 adds retries with backoff, a circuit breaker and a fallback buffer. Retrying is safe because of the unique index.
+
+## camsim retries events with the same bytes
+
+**Context:** to test idempotency honestly, duplicates should come from real retries.
+**Decision:** camsim marshals each event once and resends the same bytes after a 429 or a network error, up to `-event-retries` times (default 5). It waits for `Retry-After` when the server sends one, and otherwise uses exponential backoff from 100ms, capped at 2s, plus up to 50% random jitter. Other statuses are not retried. Heartbeats are never retried: a newer one replaces them (`cmd/camsim/sim.go`).
+**Tradeoff:** a camera that is retrying skips heartbeat ticks. A real camera would retry in the background with a local outbox.

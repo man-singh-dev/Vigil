@@ -116,3 +116,69 @@ On this machine, with 2 cores, a single lock was **faster** than sharding.
 - **Benchmark bug:** the first version started every goroutine at index 0, so they hit the same camera in the same shard at the same time. Random start offsets fixed it (~30% faster sharded runs on Machine B).
 - **Open:** with 1 core there's no contention, yet sharded runs were ~1.35× faster on the laptop. A likely reason is that 256 small maps are friendlier to the CPU cache than one map of 10,000 entries, but I haven't profiled it to confirm.
 - **Noise:** one run (`shards=1-2`, 181.8 ns/op) was much slower than the other two (~109). Probably laptop power management or a background process. That's why the tables use the median of 3 runs.
+
+---
+
+## End to end with MongoDB (Step 2.9)
+
+**Questions:**
+1. Under normal load, is every accepted event stored exactly once?
+2. Under overload, do retries lose events or store any of them twice?
+3. Does batching MongoDB writes actually matter?
+
+**Setup:** everything runs on the laptop from Machine A: Vigil, `camsim`, and MongoDB 7 in Docker Desktop (`docker run -d --name vigil-mongo -p 27017:27017 mongo:7`). Each scenario writes to its own database (`VIGIL_MONGO_DB`), so the document count belongs to that run only. Vigil is restarted between scenarios.
+
+**How the results are checked:**
+- `events`: events camsim generated. `events_lost`: events camsim gave up on (out of retries).
+- MongoDB count: `db.events.countDocuments()` in that scenario's database.
+- **Every event that got through must be stored exactly once:** `count == events − events_lost`.
+- Duplicate check: group by `(camera_id, event_id)` and count groups with more than one document.
+
+```powershell
+docker exec vigil-mongo mongosh load_c1 --quiet --eval "db.events.aggregate([{`$group:{_id:{c:'`$camera_id',e:'`$event_id'},n:{`$sum:1}}},{`$match:{n:{`$gt:1}}},{`$count:'dupes'}]).toArray()"
+```
+
+### Scenarios
+
+| | A: normal | B: tiny Vigil | C1: tiny, batch size 1 | C500: tiny, batch size 500 |
+|---|---|---|---|---|
+| `VIGIL_WORKERS` / `VIGIL_QUEUE_SIZE` | 64 / 10000 | 2 / 50 | 2 / 50 | 2 / 50 |
+| `VIGIL_BATCH_SIZE` | 500 | 500 | **1** | 500 |
+| camsim | 1000 cameras, 1s, event-rate 0.2, 30s | 3000 cameras, 1s, event-rate 0.5, 20s | same as B | same as B |
+
+All runs use `VIGIL_BATCH_INTERVAL=200ms` and camsim's default `-event-retries 5`. C1 and C500 differ only in batch size.
+
+### Results
+
+| | A | B | C1 (batch 1) | C500 (batch 500) |
+|---|---|---|---|---|
+| Requests | 35,858 | 89,891 | 80,934 | 89,851 |
+| Requests/s | 1,195 | 4,494 | 4,044 | 4,492 |
+| Accepted (202) | 35,858 | 89,891 | 28,280 | 89,851 |
+| Rejected (429) | 0 | 0 | **52,654** | 0 |
+| Events generated | 5,863 | 29,920 | 17,209 | 29,876 |
+| Event retries | 0 | 0 | **29,370** | 0 |
+| Events lost (gave up) | 0 | 0 | 3,131 | 0 |
+| **Documents in MongoDB** | **5,863** | **29,920** | **14,078** | **29,876** |
+| `events − events_lost` | 5,863 | 29,920 | 14,078 | 29,876 |
+| Duplicates | n/a | n/a | **0** | n/a |
+| p90 / p99 / max latency | 0.59 / 1.08 / 24.7 ms | 0.53 / 0.68 / 37.7 ms | 0.55 / 1.11 / 35.1 ms | 0.53 / 0.74 / 31.5 ms |
+
+C1 was run twice with nearly the same result. The first run had 51,178 rejections, 28,609 retries and 2,970 lost events; its document count wasn't recorded, so the table uses the second run.
+
+### What I concluded
+
+- **Every event that got through was stored exactly once, in every scenario.** The MongoDB count matched `events − events_lost` to the event.
+- **Retries are safe.** In C1, camsim retried 29,370 times, resending the same bytes (same `event_id`, same `ts`), and MongoDB holds **zero duplicates**. The unique index on `(camera_id, event_id)` refuses the copies, and `InsertEvents` treats duplicate-key errors as success.
+- **With batching, the workers are not the bottleneck.** Scenario B shrank Vigil to 2 workers and a 50-slot queue, and it still handled ~4,500 requests/s with zero rejections. A worker only updates the registry and hands the event to the batcher, which is very cheap.
+- **Batching is what makes that possible.** Changing only the batch size from 500 to 1 turned zero rejections into 52,654 (65% of requests). With one database write per event, the batcher falls behind, `Add` blocks, the 2 workers get stuck, the queue fills, and Vigil returns 429s. This is the backpressure chain working as designed.
+- **A slow database hurts requests that never touch it.** In C1, heartbeats were rejected too (only 28,280 of 80,934 requests accepted), because they share the queue with events. Separate queues for heartbeats and events would isolate them. Not implemented.
+- **Overload shows up as 429s, not slow responses.** p99 stayed around 1ms even in C1, because a full queue is rejected immediately instead of making the request wait.
+- **Fewer events in C1 is a simulator effect.** A camera that is retrying an event skips its heartbeat ticks, so it generates fewer events (17,209 vs ~29,900).
+
+### Limits of this measurement
+
+- **One machine.** Vigil, MongoDB and camsim share 8 cores, so the absolute numbers are not a capacity claim. The useful results are the comparisons (C1 vs C500) and the correctness checks.
+- **Latency means "accepted", not "stored".** camsim measures until the `202`. Time spent waiting in the batch (up to 200ms) and writing to MongoDB is not included.
+- **p50 shows as `0s`.** Go's clock on Windows ticks about every 0.5ms, so requests faster than that measure as zero. Read `p50=0s` as "more than half of requests finished in under ~0.5ms". The other percentiles are also rounded to that tick.
+- **Not measured yet:** the throughput ceiling with default settings, memory at steady state, and behaviour while MongoDB is down (Stage 3).
