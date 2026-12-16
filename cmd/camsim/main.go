@@ -24,6 +24,7 @@ func run() error {
 	target := flag.String("target", "http://localhost:8080", "Vigil base URL")
 	duration := flag.Duration("duration", 30*time.Second, "how long to run")
 	eventRate := flag.Float64("event-rate", 0.05, "chance that a tick also sends an event (0 to 1)")
+	eventRetries := flag.Int("event-retries", 5, "retries for a rejected event, resending the same event (0 never retries)")
 	flag.Parse()
 
 	switch {
@@ -35,6 +36,8 @@ func run() error {
 		return fmt.Errorf("-duration must be positive, got %s", *duration)
 	case *eventRate < 0 || *eventRate > 1:
 		return fmt.Errorf("-event-rate must be between 0 and 1, got %g", *eventRate)
+	case *eventRetries < 0:
+		return fmt.Errorf("-event-retries must be 0 or more, got %d", *eventRetries)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -49,7 +52,7 @@ func run() error {
 		"duration", duration.String(),
 		"event_rate", *eventRate)
 
-	s := NewSim(*target, *cameras)
+	s := NewSim(*target, *cameras, *eventRetries)
 	start := time.Now()
 	s.Run(ctx, *cameras, *interval, *eventRate)
 
@@ -65,6 +68,9 @@ func run() error {
 		"rejected", s.rejected.Load(),
 		"other", s.other.Load(),
 		"net_errors", s.netErrors.Load(),
+		"events", s.events.Load(),
+		"event_retries", s.eventRetries.Load(),
+		"events_lost", s.eventsLost.Load(),
 		"p50", percentile(lat, 50).String(),
 		"p90", percentile(lat, 90).String(),
 		"p99", percentile(lat, 99).String(),

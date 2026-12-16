@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -62,7 +65,7 @@ func TestSimRun(t *testing.T) {
 	defer srv.Close()
 
 	const cameras = 5
-	s := NewSim(srv.URL, cameras)
+	s := NewSim(srv.URL, cameras, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
@@ -114,7 +117,7 @@ func TestRetryAfter(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := NewSim(srv.URL, 1)
+	s := NewSim(srv.URL, 1, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
@@ -125,5 +128,170 @@ func TestRetryAfter(t *testing.T) {
 	}
 	if got := s.rejected.Load(); got != 1 {
 		t.Errorf("rejected = %d, want 1", got)
+	}
+}
+
+// fakeVigil answers with statuses in order, repeating the last one, and records every body.
+type fakeVigil struct {
+	mu       sync.Mutex
+	bodies   [][]byte
+	statuses []int
+}
+
+func (f *fakeVigil) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	f.mu.Lock()
+	f.bodies = append(f.bodies, body)
+	status := f.statuses[min(len(f.bodies), len(f.statuses))-1]
+	f.mu.Unlock()
+	w.WriteHeader(status)
+}
+
+func (f *fakeVigil) requests() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.bodies)
+}
+
+func TestSendEventRetries(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ev := model.Event{EventID: "cam-1-evt-1", CameraID: "cam-1", Type: "motion_detected", TS: fixedNow}
+
+	tests := []struct {
+		name         string
+		statuses     []int
+		maxRetries   int
+		wantRequests int
+		wantRetries  int64
+		wantLost     int64
+	}{
+		{
+			name:         "accepted after two 429s",
+			statuses:     []int{http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusAccepted},
+			maxRetries:   5,
+			wantRequests: 3,
+			wantRetries:  2,
+			wantLost:     0,
+		},
+		{
+			name:         "always 429 runs out of retries",
+			statuses:     []int{http.StatusTooManyRequests},
+			maxRetries:   3,
+			wantRequests: 4,
+			wantRetries:  3,
+			wantLost:     1,
+		},
+		{
+			name:         "400 is not retried",
+			statuses:     []int{http.StatusBadRequest},
+			maxRetries:   5,
+			wantRequests: 1,
+			wantRetries:  0,
+			wantLost:     1,
+		},
+		{
+			name:         "zero retries sends once",
+			statuses:     []int{http.StatusTooManyRequests},
+			maxRetries:   0,
+			wantRequests: 1,
+			wantRetries:  0,
+			wantLost:     1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeVigil{statuses: tt.statuses}
+			srv := httptest.NewServer(f)
+			defer srv.Close()
+
+			s := NewSim(srv.URL, 1, tt.maxRetries)
+			s.retryBase = time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			s.sendEvent(ctx, ev)
+
+			bodies := f.requests()
+			if len(bodies) != tt.wantRequests {
+				t.Fatalf("server got %d requests, want %d", len(bodies), tt.wantRequests)
+			}
+			for i, b := range bodies[1:] {
+				if !bytes.Equal(b, bodies[0]) {
+					t.Errorf("request %d body = %s, want same bytes as the first: %s", i+2, b, bodies[0])
+				}
+			}
+			var got model.Event
+			if err := json.Unmarshal(bodies[0], &got); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			if got.EventID != ev.EventID || !got.TS.Equal(fixedNow) {
+				t.Errorf("sent event_id %q ts %v, want %q %v", got.EventID, got.TS, ev.EventID, fixedNow)
+			}
+			if got := s.events.Load(); got != 1 {
+				t.Errorf("events = %d, want 1", got)
+			}
+			if got := s.eventRetries.Load(); got != tt.wantRetries {
+				t.Errorf("eventRetries = %d, want %d", got, tt.wantRetries)
+			}
+			if got := s.eventsLost.Load(); got != tt.wantLost {
+				t.Errorf("eventsLost = %d, want %d", got, tt.wantLost)
+			}
+		})
+	}
+}
+
+func TestSendEventStopsOnCancel(t *testing.T) {
+	f := &fakeVigil{statuses: []int{http.StatusTooManyRequests}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	s := NewSim(srv.URL, 1, 5)
+	s.retryBase = 10 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	done := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		s.sendEvent(ctx, model.Event{EventID: "evt-1", CameraID: "cam-1", Type: "tamper", TS: time.Now()})
+		done <- time.Since(start)
+	}()
+
+	select {
+	case took := <-done:
+		if took >= time.Second {
+			t.Errorf("sendEvent took %v after cancel, want well under the 10s backoff", took)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("sendEvent did not return after the context ended")
+	}
+	if got := len(f.requests()); got != 1 {
+		t.Errorf("server got %d requests, want 1", got)
+	}
+	if got := s.eventsLost.Load(); got != 1 {
+		t.Errorf("eventsLost = %d, want 1", got)
+	}
+	if got := s.eventRetries.Load(); got != 0 {
+		t.Errorf("eventRetries = %d, want 0", got)
+	}
+}
+
+func TestSendHeartbeatNoRetry(t *testing.T) {
+	f := &fakeVigil{statuses: []int{http.StatusTooManyRequests}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	s := NewSim(srv.URL, 1, 5)
+	s.sendHeartbeat(model.Heartbeat{CameraID: "cam-1", TS: time.Now()})
+
+	if got := len(f.requests()); got != 1 {
+		t.Errorf("server got %d requests, want 1", got)
+	}
+	if got := s.rejected.Load(); got != 1 {
+		t.Errorf("rejected = %d, want 1", got)
+	}
+	if got := s.eventRetries.Load(); got != 0 {
+		t.Errorf("eventRetries = %d, want 0", got)
 	}
 }
