@@ -131,7 +131,7 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
-// fakeVigil answers with statuses in order, repeating the last one, and records every body.
+// fakeVigil answers with statuses in order, repeating the last one, and records every body
 type fakeVigil struct {
 	mu       sync.Mutex
 	bodies   [][]byte

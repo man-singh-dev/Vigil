@@ -13,10 +13,9 @@ import (
 )
 
 const (
-	// flushTimeout bounds one write attempt so a stuck database can't stall the batcher forever.
+	// flushTimeout bounds one write attempt so a stuck database can't stall the batcher forever
 	flushTimeout = 5 * time.Second
-	// flushRetryBase and flushRetryMax bound the wait between attempts; the cap
-	// keeps a long outage from stretching one batch past the shutdown timeout.
+	// flushRetryBase and flushRetryMax cap the wait between attempts so a long outage can't stretch one batch past the shutdown timeout
 	flushRetryBase = 100 * time.Millisecond
 	flushRetryMax  = 2 * time.Second
 )
@@ -25,7 +24,7 @@ type eventWriter interface {
 	InsertEvents(ctx context.Context, docs []eventDoc) error
 }
 
-// Batcher collects events and writes them in batches, when a batch is full or the interval passes, whichever comes first.
+// Batcher collects events and writes them when a batch is full or the interval passes, whichever comes first
 type Batcher struct {
 	w           eventWriter
 	size        int
@@ -40,7 +39,7 @@ type Batcher struct {
 	failed      atomic.Int64
 	retried     atomic.Int64
 
-	// ctx is cancelled when Close runs out of time, so a retry wait ends at once.
+	// ctx is cancelled when Close runs out of time so a retry wait ends at once
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -48,8 +47,7 @@ type Batcher struct {
 	closed bool
 }
 
-// NewBatcher returns a Batcher that writes to w, retrying a failed batch up to
-// retries times. Call Start before Add
+// NewBatcher returns a Batcher that writes to w and retries a failed batch up to retries times; call Start before Add
 func NewBatcher(w eventWriter, size int, interval time.Duration, retries int) *Batcher {
 	if size < 1 {
 		panic(fmt.Sprintf("store: size must be at least 1, got %d", size))
@@ -111,8 +109,7 @@ func (b *Batcher) run() {
 	}
 }
 
-// flush writes batch, retrying errors that may be temporary. Every attempt sends
-// the same documents, which is safe because duplicates count as stored.
+// flush retries temporary errors with the same documents, which is safe because duplicates count as stored
 func (b *Batcher) flush(batch []eventDoc) {
 	for attempt := 0; ; attempt++ {
 		err := b.insert(batch)
@@ -135,7 +132,7 @@ func (b *Batcher) insert(batch []eventDoc) error {
 	return b.w.InsertEvents(ctx, batch)
 }
 
-// wait sleeps before the next attempt and returns false if the Batcher is told to give up.
+// wait sleeps before the next attempt and returns false if the Batcher is told to give up
 func (b *Batcher) wait(attempt int) bool {
 	t := time.NewTimer(backoff.Delay(b.retryBase, b.retryMax, attempt))
 	defer t.Stop()
@@ -147,7 +144,7 @@ func (b *Batcher) wait(attempt int) bool {
 	}
 }
 
-// Add queues ev for writing, blocking while the buffer is full so a slow database pushes back on the workers. It returns false once the Batcher is closed.
+// Add blocks while the buffer is full so a slow database pushes back on the workers; it returns false once the Batcher is closed
 func (b *Batcher) Add(ev model.Event, receivedAt time.Time) bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -158,8 +155,7 @@ func (b *Batcher) Add(ev model.Event, receivedAt time.Time) bool {
 	return true
 }
 
-// Close stops accepting events and waits until everything queued is flushed or
-// ctx is done. If ctx ends first, any retry wait in progress is abandoned.
+// Close stops accepting events and waits for the final flush; if ctx ends first, a retry wait in progress is abandoned
 func (b *Batcher) Close(ctx context.Context) error {
 	b.mu.Lock()
 	if !b.closed {

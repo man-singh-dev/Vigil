@@ -1,4 +1,3 @@
-// percentile function
 package main
 
 import (
@@ -7,7 +6,7 @@ import (
 )
 
 func percentile(sorted []time.Duration, p float64) time.Duration {
-	if len(sorted) == 0 { //with no data returns 0 instead of crashing on sorted[i]
+	if len(sorted) == 0 { // with no data return 0 instead of crashing on sorted[i]
 		return 0
 	}
 	i := int(math.Ceil(p/100*float64(len(sorted)))) - 1

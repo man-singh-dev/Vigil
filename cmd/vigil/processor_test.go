@@ -28,19 +28,23 @@ func TestProcessor(t *testing.T) {
 	tests := []struct {
 		name       string
 		job        ingest.Job
-		want       string
+		wantCamera string
 		wantEvents int
 	}{
 		{
-			name: "heartbeat",
-			job:  ingest.Job{Heartbeat: &model.Heartbeat{CameraID: "cam-1", TS: cameraTS}, ReceivedAt: fixedNow},
-			want: "cam-1",
+			name:       "heartbeat",
+			job:        ingest.Job{Heartbeat: &model.Heartbeat{CameraID: "cam-1", TS: cameraTS}, ReceivedAt: fixedNow},
+			wantCamera: "cam-1",
 		},
 		{
 			name:       "event",
 			job:        ingest.Job{Event: &model.Event{EventID: "evt-1", CameraID: "cam-2", Type: "motion_detected", TS: cameraTS}, ReceivedAt: fixedNow},
-			want:       "cam-2",
+			wantCamera: "cam-2",
 			wantEvents: 1,
+		},
+		{
+			name: "empty job",
+			job:  ingest.Job{},
 		},
 	}
 
@@ -52,19 +56,25 @@ func TestProcessor(t *testing.T) {
 
 			p.Process(context.Background(), tt.job)
 
-			got, ok := reg.Get(tt.want, fixedNow)
+			if len(sink.events) != tt.wantEvents {
+				t.Fatalf("sink got %d events, want %d", len(sink.events), tt.wantEvents)
+			}
+			if tt.wantCamera == "" {
+				if got := reg.Len(); got != 0 {
+					t.Errorf("Len = %d, want 0", got)
+				}
+				return
+			}
+
+			got, ok := reg.Get(tt.wantCamera, fixedNow)
 			if !ok {
-				t.Fatalf("%s not in registry after Process", tt.want)
+				t.Fatalf("%s not in registry after Process", tt.wantCamera)
 			}
 			if !got.LastSeen.Equal(fixedNow) {
 				t.Errorf("LastSeen = %v, want ReceivedAt %v (not the camera's ts)", got.LastSeen, fixedNow)
 			}
 			if !got.Online {
 				t.Error("Online = false, want true")
-			}
-
-			if len(sink.events) != tt.wantEvents {
-				t.Fatalf("sink got %d events, want %d", len(sink.events), tt.wantEvents)
 			}
 			if tt.wantEvents > 0 {
 				if got := sink.events[0]; got.EventID != tt.job.Event.EventID {
@@ -75,18 +85,5 @@ func TestProcessor(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestProcessorEmptyJob(t *testing.T) {
-	reg := registry.New(4, 30*time.Second)
-	sink := &fakeSink{}
-	processor{reg: reg, events: sink}.Process(context.Background(), ingest.Job{})
-
-	if got := reg.Len(); got != 0 {
-		t.Errorf("Len = %d after empty job, want 0", got)
-	}
-	if len(sink.events) != 0 {
-		t.Errorf("sink got %d events after empty job, want 0", len(sink.events))
 	}
 }

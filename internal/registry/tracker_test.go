@@ -7,27 +7,16 @@ import (
 	"time"
 )
 
-func TestMarkOfflineReportsEachCameraOnce(t *testing.T) {
-	r := New(4, offlineAfter)
-	r.Touch("quiet", fixedNow.Add(-time.Hour))
-	r.Touch("alive", fixedNow)
-
-	if got := r.MarkOffline(fixedNow); !slices.Equal(got, []string{"quiet"}) {
-		t.Errorf("first MarkOffline = %v, want [quiet]", got)
-	}
-	if got := r.MarkOffline(fixedNow); len(got) != 0 {
-		t.Errorf("second MarkOffline = %v, want none (already reported)", got)
-	}
-}
-
-func TestMarkOfflineBoundary(t *testing.T) {
+func TestMarkOffline(t *testing.T) {
 	tests := []struct {
 		name        string
 		lastSeenAgo time.Duration
-		wantMarked  bool
+		want        []string
 	}{
-		{"exactly at the limit", offlineAfter, false},
-		{"just past the limit", offlineAfter + time.Millisecond, true},
+		{name: "seen just now", lastSeenAgo: 0},
+		{name: "exactly at the limit", lastSeenAgo: offlineAfter},
+		{name: "just past the limit", lastSeenAgo: offlineAfter + time.Millisecond, want: []string{"cam-1"}},
+		{name: "quiet for an hour", lastSeenAgo: time.Hour, want: []string{"cam-1"}},
 	}
 
 	for _, tt := range tests {
@@ -35,15 +24,17 @@ func TestMarkOfflineBoundary(t *testing.T) {
 			r := New(4, offlineAfter)
 			r.Touch("cam-1", fixedNow.Add(-tt.lastSeenAgo))
 
-			got := len(r.MarkOffline(fixedNow)) == 1
-			if got != tt.wantMarked {
-				t.Errorf("marked offline = %v, want %v", got, tt.wantMarked)
+			if got := r.MarkOffline(fixedNow); !slices.Equal(got, tt.want) {
+				t.Errorf("first MarkOffline = %v, want %v", got, tt.want)
+			}
+			if got := r.MarkOffline(fixedNow); len(got) != 0 {
+				t.Errorf("second MarkOffline = %v, want none (already reported)", got)
 			}
 		})
 	}
 }
 
-func TestTouchReportsBackOnline(t *testing.T) {
+func TestBackOnline(t *testing.T) {
 	r := New(4, offlineAfter)
 
 	if r.Touch("cam-1", fixedNow.Add(-time.Hour)) {
@@ -57,13 +48,6 @@ func TestTouchReportsBackOnline(t *testing.T) {
 	if r.Touch("cam-1", fixedNow.Add(time.Second)) {
 		t.Error("second Touch reported back online again, want false")
 	}
-}
-
-func TestBackOnlineCanGoOfflineAgain(t *testing.T) {
-	r := New(4, offlineAfter)
-	r.Touch("cam-1", fixedNow.Add(-time.Hour))
-	r.MarkOffline(fixedNow)
-	r.Touch("cam-1", fixedNow)
 
 	later := fixedNow.Add(time.Hour)
 	if got := r.MarkOffline(later); !slices.Equal(got, []string{"cam-1"}) {

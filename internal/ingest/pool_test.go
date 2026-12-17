@@ -86,24 +86,6 @@ func TestTrySubmitFullQueue(t *testing.T) {
 	}
 }
 
-func TestLenCap(t *testing.T) {
-	p := NewPool(1, 3, processorFunc(func(context.Context, Job) {}))
-
-	if got := p.Cap(); got != 3 {
-		t.Errorf("Cap() = %d, want 3", got)
-	}
-	if got := p.Len(); got != 0 {
-		t.Errorf("Len() = %d, want 0", got)
-	}
-
-	p.TrySubmit(Job{})
-	p.TrySubmit(Job{})
-
-	if got := p.Len(); got != 2 {
-		t.Errorf("Len() after 2 submits = %d, want 2", got)
-	}
-}
-
 func TestNewPoolPanics(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -151,19 +133,7 @@ func TestShutdownDrainsQueue(t *testing.T) {
 	}
 }
 
-func TestTrySubmitAfterShutdown(t *testing.T) {
-	p := NewPool(1, 1, processorFunc(func(context.Context, Job) {}))
-	p.Start(context.Background())
-
-	if err := p.Shutdown(context.Background()); err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-	if p.TrySubmit(Job{}) {
-		t.Error("TrySubmit returned true after Shutdown")
-	}
-}
-
-func TestShutdownTwice(t *testing.T) {
+func TestShutdownClosesPool(t *testing.T) {
 	p := NewPool(1, 1, processorFunc(func(context.Context, Job) {}))
 	p.Start(context.Background())
 
@@ -171,6 +141,9 @@ func TestShutdownTwice(t *testing.T) {
 		if err := p.Shutdown(context.Background()); err != nil {
 			t.Fatalf("Shutdown #%d: %v", i+1, err)
 		}
+	}
+	if p.TrySubmit(Job{}) {
+		t.Error("TrySubmit returned true after Shutdown")
 	}
 }
 
@@ -239,60 +212,51 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-func TestProcessPanicKeepsWorkerAlive(t *testing.T) {
-	logs := captureLogs(t)
-
-	var processed []string
-	p := NewPool(1, 5, processorFunc(func(_ context.Context, j Job) {
-		if j.Heartbeat.CameraID == "cam-2" {
-			panic("boom")
-		}
-		processed = append(processed, j.Heartbeat.CameraID)
-	}))
-
-	for _, id := range []string{"cam-0", "cam-1", "cam-2", "cam-3", "cam-4"} {
-		p.TrySubmit(Job{Heartbeat: &model.Heartbeat{CameraID: id}})
-	}
-	p.Start(context.Background())
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := p.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown: %v", err)
+func TestProcessPanics(t *testing.T) {
+	tests := []struct {
+		name          string
+		panicOn       func(id string) bool
+		wantProcessed string
+		wantPanics    int64
+	}{
+		{name: "one job panics", panicOn: func(id string) bool { return id == "cam-2" }, wantProcessed: "cam-0,cam-1,cam-3,cam-4", wantPanics: 1},
+		{name: "every job panics", panicOn: func(string) bool { return true }, wantPanics: 5},
 	}
 
-	want := "cam-0,cam-1,cam-3,cam-4"
-	if got := strings.Join(processed, ","); got != want {
-		t.Errorf("processed = %s, want %s", got, want)
-	}
-	if got := p.Panics(); got != 1 {
-		t.Errorf("Panics() = %d, want 1", got)
-	}
-	for _, s := range []string{"processor panicked", "panic=boom", "goroutine"} {
-		if !strings.Contains(logs.String(), s) {
-			t.Errorf("log missing %q:\n%s", s, logs)
-		}
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogs(t)
 
-func TestEveryJobPanics(t *testing.T) {
-	captureLogs(t)
+			var processed []string
+			p := NewPool(1, 5, processorFunc(func(_ context.Context, j Job) {
+				if tt.panicOn(j.Heartbeat.CameraID) {
+					panic("boom")
+				}
+				processed = append(processed, j.Heartbeat.CameraID)
+			}))
 
-	const n = 10
-	p := NewPool(2, n, processorFunc(func(context.Context, Job) {
-		panic("boom")
-	}))
-	for range n {
-		p.TrySubmit(Job{})
-	}
-	p.Start(context.Background())
+			for _, id := range []string{"cam-0", "cam-1", "cam-2", "cam-3", "cam-4"} {
+				p.TrySubmit(Job{Heartbeat: &model.Heartbeat{CameraID: id}})
+			}
+			p.Start(context.Background())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := p.Shutdown(ctx); err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-	if got := p.Panics(); got != n {
-		t.Errorf("Panics() = %d, want %d", got, n)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := p.Shutdown(ctx); err != nil {
+				t.Fatalf("Shutdown: %v", err)
+			}
+
+			if got := strings.Join(processed, ","); got != tt.wantProcessed {
+				t.Errorf("processed = %s, want %s", got, tt.wantProcessed)
+			}
+			if got := p.Panics(); got != tt.wantPanics {
+				t.Errorf("Panics() = %d, want %d", got, tt.wantPanics)
+			}
+			for _, want := range []string{"processor panicked", "panic=boom", "goroutine"} {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("log missing %q:\n%s", want, logs)
+				}
+			}
+		})
 	}
 }

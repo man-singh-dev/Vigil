@@ -145,25 +145,12 @@ func TestReadyz(t *testing.T) {
 			if !maps.Equal(got, tt.wantBody) {
 				t.Errorf("body = %v, want %v", got, tt.wantBody)
 			}
+
+			rec = httptest.NewRecorder()
+			h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			if rec.Code != http.StatusOK {
+				t.Errorf("healthz status = %d, want %d whatever readiness says", rec.Code, http.StatusOK)
+			}
 		})
-	}
-}
-
-func TestHealthzWhileNotReady(t *testing.T) {
-	h := NewHandler(&fakeQueue{capacity: 10}, nil)
-	h.SetNotReady()
-	routes := h.Routes()
-
-	for path, want := range map[string]int{
-		"/healthz": http.StatusOK,
-		"/readyz":  http.StatusServiceUnavailable,
-	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		routes.ServeHTTP(rec, req)
-
-		if rec.Code != want {
-			t.Errorf("GET %s status = %d, want %d", path, rec.Code, want)
-		}
 	}
 }

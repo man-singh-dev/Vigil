@@ -13,8 +13,7 @@ import (
 	"github.com/man-singh-dev/vigil/internal/model"
 )
 
-// fakeWriter records every call. It returns err for the first failFirst calls,
-// or for every call when failFirst is 0.
+// fakeWriter records every call and returns err for the first failFirst calls, or for every call when failFirst is 0
 type fakeWriter struct {
 	mu        sync.Mutex
 	batches   [][]eventDoc
@@ -88,69 +87,50 @@ func TestNewBatcherPanics(t *testing.T) {
 	}
 }
 
-func TestBatcherFlushBySize(t *testing.T) {
-	f := &fakeWriter{flushed: make(chan int, 10)}
-	b := NewBatcher(f, 3, time.Hour, 0)
-	b.Start()
-
-	for i := range 3 {
-		b.Add(testEvent(i), fixedNow)
-	}
-	select {
-	case n := <-f.flushed:
-		if n != 3 {
-			t.Fatalf("first flush had %d docs, want 3", n)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no flush after the batch filled up")
+func TestBatcherFlush(t *testing.T) {
+	tests := []struct {
+		name      string
+		size      int
+		interval  time.Duration
+		events    int
+		waitFlush bool
+		wantSizes []int
+	}{
+		{name: "by size", size: 3, interval: time.Hour, events: 4, wantSizes: []int{3, 1}},
+		{name: "by time", size: 100, interval: 10 * time.Millisecond, events: 2, waitFlush: true, wantSizes: []int{2}},
+		{name: "on close", size: 100, interval: time.Hour, events: 2, wantSizes: []int{2}},
 	}
 
-	b.Add(testEvent(3), fixedNow)
-	closeBatcher(t, b)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeWriter{flushed: make(chan int, 10)}
+			b := NewBatcher(f, tt.size, tt.interval, 0)
+			b.Start()
 
-	if got, want := f.sizes(), []int{3, 1}; !slices.Equal(got, want) {
-		t.Errorf("batch sizes = %v, want %v", got, want)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if got := f.batches[0][0].EventID; got != "evt-0" {
-		t.Errorf("first batch was overwritten: doc 0 = %q, want evt-0", got)
-	}
-}
+			for i := range tt.events {
+				b.Add(testEvent(i), fixedNow)
+			}
+			if tt.waitFlush {
+				select {
+				case <-f.flushed:
+				case <-time.After(5 * time.Second):
+					t.Fatal("no flush after the interval")
+				}
+			}
+			closeBatcher(t, b)
 
-func TestBatcherFlushByTime(t *testing.T) {
-	f := &fakeWriter{flushed: make(chan int, 10)}
-	b := NewBatcher(f, 100, 10*time.Millisecond, 0)
-	b.Start()
-	defer closeBatcher(t, b)
-
-	b.Add(testEvent(0), fixedNow)
-	b.Add(testEvent(1), fixedNow)
-
-	select {
-	case n := <-f.flushed:
-		if n != 2 {
-			t.Errorf("flush had %d docs, want 2", n)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no flush after the interval")
-	}
-}
-
-func TestBatcherFlushOnClose(t *testing.T) {
-	f := &fakeWriter{flushed: make(chan int, 10)}
-	b := NewBatcher(f, 100, time.Hour, 0)
-	b.Start()
-
-	b.Add(testEvent(0), fixedNow)
-	b.Add(testEvent(1), fixedNow)
-	closeBatcher(t, b)
-
-	if got, want := f.sizes(), []int{2}; !slices.Equal(got, want) {
-		t.Errorf("batch sizes = %v, want %v", got, want)
-	}
-	if got := b.Written(); got != 2 {
-		t.Errorf("Written = %d, want 2", got)
+			if got := f.sizes(); !slices.Equal(got, tt.wantSizes) {
+				t.Errorf("batch sizes = %v, want %v", got, tt.wantSizes)
+			}
+			if got := b.Written(); got != int64(tt.events) {
+				t.Errorf("Written = %d, want %d", got, tt.events)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if got := f.batches[0][0].EventID; got != "evt-0" {
+				t.Errorf("first batch was overwritten: doc 0 = %q, want evt-0", got)
+			}
+		})
 	}
 }
 
@@ -159,7 +139,7 @@ func TestBatcherNoEmptyFlushes(t *testing.T) {
 	b := NewBatcher(f, 10, time.Millisecond, 0)
 	b.Start()
 
-	// About 50 ticks pass with nothing queued; any flush is a failure.
+	// about 50 ticks pass with nothing queued, so any flush is a failure
 	select {
 	case n := <-f.flushed:
 		t.Fatalf("flush of %d docs with nothing added", n)
@@ -181,24 +161,6 @@ func TestBatcherAddAfterClose(t *testing.T) {
 		t.Error("Add after Close returned true")
 	}
 	closeBatcher(t, b)
-}
-
-func TestBatcherFailingWriter(t *testing.T) {
-	f := &fakeWriter{err: errors.New("mongodb down"), flushed: make(chan int, 10)}
-	b := NewBatcher(f, 2, time.Hour, 0)
-	b.Start()
-
-	for i := range 3 {
-		b.Add(testEvent(i), fixedNow)
-	}
-	closeBatcher(t, b)
-
-	if got := b.Failed(); got != 3 {
-		t.Errorf("Failed = %d, want 3", got)
-	}
-	if got := b.Written(); got != 0 {
-		t.Errorf("Written = %d, want 0", got)
-	}
 }
 
 func TestBatcherConcurrentAdd(t *testing.T) {

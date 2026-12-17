@@ -30,15 +30,15 @@ const shutdownTimeout = 10 * time.Second
 
 const drainTimeout = 10 * time.Second
 
-// mongoConnectTimeout bounds the startup connect and ping; Vigil fails fast if MongoDB is down.
+// mongoConnectTimeout bounds the startup connect and ping; vigil fails fast if mongodb is down
 const mongoConnectTimeout = 5 * time.Second
 
 const mongoCloseTimeout = 5 * time.Second
 
-// ensureIndexesTimeout is longer than the connect timeout because building indexes on a large collection takes time.
+// ensureIndexesTimeout is longer than the connect timeout because building indexes on a large collection takes time
 const ensureIndexesTimeout = 10 * time.Second
 
-// batcherCloseTimeout leaves room for the final flushes, each bounded by the store's 5s flush timeout.
+// batcherCloseTimeout leaves room for the final flushes, each bounded by the store's 5s flush timeout
 const batcherCloseTimeout = 10 * time.Second
 
 func main() {

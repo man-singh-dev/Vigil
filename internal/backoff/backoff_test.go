@@ -30,7 +30,7 @@ func TestDelay(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Jitter is random, so sample enough times to hit both ends of the range.
+			// jitter is random, so sample enough times to hit both ends of the range
 			for range 200 {
 				got := Delay(tt.base, tt.max, tt.attempt)
 				if got < tt.wantMin || got > tt.wantMax {

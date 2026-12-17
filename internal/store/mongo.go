@@ -11,18 +11,18 @@ import (
 	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology"
 )
 
-// disconnectTimeout bounds cleanup after a failed ping, when the caller's ctx may already be done.
+// disconnectTimeout bounds cleanup after a failed ping, when the caller's ctx may already be done
 const disconnectTimeout = 5 * time.Second
 
 const duplicateKeyCode = 11000
 
-// Store holds the MongoDB client and the collections Vigil writes to
+// Store holds the mongodb client and the collections vigil writes to
 type Store struct {
 	client *mongo.Client
 	events *mongo.Collection
 }
 
-// Connect creates a client for uri and pings the server, so a returned Store is known to be reachable.
+// Connect creates a client for uri and pings the server, so a returned Store is known to be reachable
 func Connect(ctx context.Context, uri, dbName string) (*Store, error) {
 	client, err := mongo.Connect(options.Client().ApplyURI(uri))
 	if err != nil {
@@ -42,13 +42,12 @@ func Connect(ctx context.Context, uri, dbName string) (*Store, error) {
 	}, nil
 }
 
-// Close disconnects the client, waiting for in-use connections until ctx is done.
+// Close disconnects the client, waiting for in use connections until ctx is done
 func (s *Store) Close(ctx context.Context) error {
 	return s.client.Disconnect(ctx)
 }
 
-// InsertEvents writes docs in one unordered InsertMany. Duplicate events count as
-// success because they are already stored, which makes retries safe.
+// InsertEvents writes docs in one unordered InsertMany; duplicates count as success because they are already stored, which makes retries safe
 func (s *Store) InsertEvents(ctx context.Context, docs []eventDoc) error {
 	if len(docs) == 0 {
 		return nil
@@ -76,9 +75,7 @@ func onlyDuplicates(err error) bool {
 	return true
 }
 
-// IsRetryable reports whether err may go away if the write is tried again: a
-// network error, a timeout, or no reachable server. A cancelled context is not
-// retryable, because cancelling means the caller wants to stop.
+// IsRetryable reports whether err may pass on a retry (network error, timeout, no reachable server); a cancelled context never does because the caller wants to stop
 func IsRetryable(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false

@@ -10,8 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// EnsureIndexes creates the events indexes, deleting events ttl after they were received.
-// It is safe to call on every startup as long as the index definitions have not changed.
+// EnsureIndexes creates the events indexes, expiring events ttl after they were received; safe on every startup while the definitions are unchanged
 func (s *Store) EnsureIndexes(ctx context.Context, ttl time.Duration) error {
 	models := []mongo.IndexModel{
 		{
@@ -19,7 +18,7 @@ func (s *Store) EnsureIndexes(ctx context.Context, ttl time.Duration) error {
 			Options: options.Index().SetName("camera_ts"),
 		},
 		{
-			// Unique per camera: event IDs are only generated per camera.
+			// unique per camera because event ids are only generated per camera
 			Keys:    bson.D{{Key: "camera_id", Value: 1}, {Key: "event_id", Value: 1}},
 			Options: options.Index().SetName("camera_event_unique").SetUnique(true),
 		},

@@ -14,12 +14,14 @@ func TestWriteJSON(t *testing.T) {
 	}
 
 	tests := []struct {
-		name   string
-		status int
-		in     payload
+		name     string
+		status   int
+		in       any
+		wantBody string
 	}{
-		{"ok", http.StatusOK, payload{CameraID: "cam-1", Online: true}},
-		{"accepted", http.StatusAccepted, payload{CameraID: "cam-2"}},
+		{"ok", http.StatusOK, payload{CameraID: "cam-1", Online: true}, `{"camera_id":"cam-1","online":true}` + "\n"},
+		{"accepted", http.StatusAccepted, payload{CameraID: "cam-2"}, `{"camera_id":"cam-2","online":false}` + "\n"},
+		{"encode failure keeps the status and writes nothing", http.StatusAccepted, make(chan int), ""},
 	}
 
 	for _, tt := range tests {
@@ -34,12 +36,8 @@ func TestWriteJSON(t *testing.T) {
 			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 				t.Errorf("Content-Type = %q, want application/json", ct)
 			}
-			var got payload
-			if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
-				t.Fatalf("decode body: %v (body: %q)", err, rec.Body.String())
-			}
-			if got != tt.in {
-				t.Errorf("body = %+v, want %+v", got, tt.in)
+			if got := rec.Body.String(); got != tt.wantBody {
+				t.Errorf("body = %q, want %q", got, tt.wantBody)
 			}
 		})
 	}
@@ -76,16 +74,5 @@ func TestWriteError(t *testing.T) {
 				t.Errorf("body = %v, want map[error:%s]", got, tt.msg)
 			}
 		})
-	}
-}
-func TestWriteJSONEncodeFailure(t *testing.T) {
-	rec := httptest.NewRecorder()
-	writeJSON(rec, http.StatusAccepted, make(chan int))
-
-	if rec.Code != http.StatusAccepted {
-		t.Errorf("status = %d, want %d", rec.Code, http.StatusAccepted)
-	}
-	if rec.Body.Len() != 0 {
-		t.Errorf("body = %q, want empty", rec.Body.String())
 	}
 }

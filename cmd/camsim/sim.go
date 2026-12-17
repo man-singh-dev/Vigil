@@ -20,10 +20,10 @@ import (
 
 const clientTimeout = 5 * time.Second
 
-// defaultRetryBase is the first backoff delay when the server sends no Retry-After.
+// defaultRetryBase is the first backoff delay when the server sends no retry after header
 const defaultRetryBase = 100 * time.Millisecond
 
-// maxBackoff caps the backoff so retries keep coming during a long overload.
+// maxBackoff caps the backoff so retries keep coming during a long overload
 const maxBackoff = 2 * time.Second
 
 type outcome int
@@ -127,8 +127,7 @@ func (s *Sim) sendHeartbeat(hb model.Heartbeat) time.Duration {
 	return wait
 }
 
-// sendEvent posts ev until it is accepted, retrying 429s and network errors with
-// the same bytes so Vigil sees the same event_id and ts every time.
+// sendEvent retries 429s and network errors with the same bytes so vigil sees the same event_id and ts every time
 func (s *Sim) sendEvent(ctx context.Context, ev model.Event) {
 	s.events.Add(1)
 	body, err := json.Marshal(ev)

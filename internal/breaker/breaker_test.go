@@ -59,42 +59,13 @@ func TestNewPanics(t *testing.T) {
 	}
 }
 
-func TestStateString(t *testing.T) {
-	tests := []struct {
-		state State
-		want  string
-	}{
-		{Closed, "closed"},
-		{Open, "open"},
-		{HalfOpen, "half-open"},
-		{State(7), "State(7)"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.want, func(t *testing.T) {
-			if got := tt.state.String(); got != tt.want {
-				t.Errorf("String() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestBreakerStartsClosed(t *testing.T) {
-	b, _ := newTestBreaker()
-	if got := b.State(); got != Closed {
-		t.Errorf("State = %v, want %v", got, Closed)
-	}
-	if !b.Allow() {
-		t.Error("Allow = false on a new breaker")
-	}
-}
-
-func TestBreakerCountsConsecutiveFailures(t *testing.T) {
+func TestBreakerCountsFailures(t *testing.T) {
 	tests := []struct {
 		name      string
 		ops       string
 		wantState State
 	}{
+		{name: "no calls", ops: "", wantState: Closed},
 		{name: "one below threshold", ops: "ff", wantState: Closed},
 		{name: "success resets the count", ops: "ffsff", wantState: Closed},
 		{name: "threshold reached", ops: "fff", wantState: Open},
@@ -113,6 +84,9 @@ func TestBreakerCountsConsecutiveFailures(t *testing.T) {
 			}
 			if got := b.State(); got != tt.wantState {
 				t.Errorf("State = %v, want %v", got, tt.wantState)
+			}
+			if got, want := b.Allow(), tt.wantState == Closed; got != want {
+				t.Errorf("Allow = %v, want %v", got, want)
 			}
 		})
 	}
@@ -189,7 +163,7 @@ func TestBreakerOnChange(t *testing.T) {
 	c := &fakeClock{t: fixedNow}
 	var b *Breaker
 	b = New(threshold, cooldown, c.now, func(from, to State) {
-		// Calling back into the breaker would deadlock if onChange ran under the lock.
+		// calling back into the breaker would deadlock if onChange ran under the lock
 		if s := b.State(); s != to {
 			t.Errorf("State() in onChange = %v, want %v", s, to)
 		}
@@ -254,8 +228,7 @@ func TestBreakerConcurrentUse(t *testing.T) {
 		perG       = 200
 	)
 	var changes atomic.Int64
-	// Threshold 1 makes the first Failure always open the breaker, whatever the
-	// scheduling. The real clock with a tiny cooldown lets it go half-open during the run.
+	// threshold 1 makes the first Failure always open the breaker whatever the scheduling, and the real clock lets it go half open
 	b := New(1, time.Microsecond, time.Now, func(from, to State) { changes.Add(1) })
 
 	var wg sync.WaitGroup

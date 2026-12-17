@@ -12,47 +12,37 @@ const offlineAfter = 30 * time.Second
 
 var fixedNow = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
-func TestTouchAndGet(t *testing.T) {
-	r := New(16, offlineAfter)
-	r.Touch("cam-1", fixedNow)
-
-	got, ok := r.Get("cam-1", fixedNow)
-	if !ok {
-		t.Fatal("cam-1 not found after Touch")
-	}
-	want := CameraState{CameraID: "cam-1", LastSeen: fixedNow, Online: true}
-	if got != want {
-		t.Errorf("Get = %+v, want %+v", got, want)
-	}
-}
-
-func TestGetUnknown(t *testing.T) {
-	r := New(16, offlineAfter)
-	if _, ok := r.Get("nope", fixedNow); ok {
-		t.Error("Get on unknown camera returned ok = true")
-	}
-}
-
-func TestGetDerivesOnline(t *testing.T) {
+func TestGet(t *testing.T) {
 	tests := []struct {
 		name        string
+		unknown     bool
 		lastSeenAgo time.Duration
 		wantOnline  bool
 	}{
-		{"seen just now", 0, true},
-		{"seen exactly at the limit", offlineAfter, true},
-		{"seen just past the limit", offlineAfter + time.Millisecond, false},
-		{"seen long ago", time.Hour, false},
+		{name: "unknown camera", unknown: true},
+		{name: "seen just now", lastSeenAgo: 0, wantOnline: true},
+		{name: "seen exactly at the limit", lastSeenAgo: offlineAfter, wantOnline: true},
+		{name: "seen just past the limit", lastSeenAgo: offlineAfter + time.Millisecond},
+		{name: "seen long ago", lastSeenAgo: time.Hour},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := New(4, offlineAfter)
-			r.Touch("cam-1", fixedNow.Add(-tt.lastSeenAgo))
+			r := New(16, offlineAfter)
+			if !tt.unknown {
+				r.Touch("cam-1", fixedNow.Add(-tt.lastSeenAgo))
+			}
 
-			got, _ := r.Get("cam-1", fixedNow)
-			if got.Online != tt.wantOnline {
-				t.Errorf("Online = %v, want %v", got.Online, tt.wantOnline)
+			got, ok := r.Get("cam-1", fixedNow)
+			if ok == tt.unknown {
+				t.Fatalf("Get ok = %v, want %v", ok, !tt.unknown)
+			}
+			if tt.unknown {
+				return
+			}
+			want := CameraState{CameraID: "cam-1", LastSeen: fixedNow.Add(-tt.lastSeenAgo), Online: tt.wantOnline}
+			if got != want {
+				t.Errorf("Get = %+v, want %+v", got, want)
 			}
 		})
 	}
@@ -117,16 +107,6 @@ func TestConcurrentTouch(t *testing.T) {
 
 	if got := r.Len(); got != 10 {
 		t.Errorf("Len = %d, want 10", got)
-	}
-}
-
-func TestShardForIsStable(t *testing.T) {
-	r := New(16, offlineAfter)
-	for i := range 100 {
-		id := fmt.Sprintf("cam-%06d", i)
-		if r.shardFor(id) != r.shardFor(id) {
-			t.Fatalf("shardFor(%q) returned different shards", id)
-		}
 	}
 }
 

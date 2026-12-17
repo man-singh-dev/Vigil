@@ -1,5 +1,4 @@
-// Package breaker implements a circuit breaker that stops calls to a failing
-// dependency for a cooldown, then lets one trial call through.
+// Package breaker stops calls to a failing dependency for a cooldown, then lets one trial call through
 package breaker
 
 import (
@@ -8,7 +7,7 @@ import (
 	"time"
 )
 
-// State is the position of a Breaker.
+// State is the position of a Breaker
 type State int
 
 const (
@@ -30,8 +29,7 @@ func (s State) String() string {
 	}
 }
 
-// Breaker opens after threshold consecutive failures and stays open for cooldown.
-// It is safe for concurrent use.
+// Breaker opens after threshold failures in a row and stays open for cooldown; it is safe for concurrent use
 type Breaker struct {
 	threshold int
 	cooldown  time.Duration
@@ -44,8 +42,7 @@ type Breaker struct {
 	openedAt time.Time
 }
 
-// New returns a closed Breaker. onChange, if not nil, is called after every state
-// change, outside the lock, so it may call back into the Breaker.
+// New returns a closed Breaker; onChange runs after the lock is released so it can call back into the Breaker without deadlocking
 func New(threshold int, cooldown time.Duration, now func() time.Time, onChange func(from, to State)) *Breaker {
 	if threshold < 1 {
 		panic(fmt.Sprintf("breaker: threshold must be at least 1, got %d", threshold))
@@ -59,8 +56,7 @@ func New(threshold int, cooldown time.Duration, now func() time.Time, onChange f
 	return &Breaker{threshold: threshold, cooldown: cooldown, now: now, onChange: onChange}
 }
 
-// Allow reports whether a call may go ahead. Once the cooldown has passed, exactly
-// one caller gets true and becomes the trial call; the rest get false until it reports back.
+// Allow reports whether a call may go ahead; after the cooldown exactly one caller gets true as the trial call
 func (b *Breaker) Allow() bool {
 	b.mu.Lock()
 	switch b.state {
@@ -79,7 +75,7 @@ func (b *Breaker) Allow() bool {
 	return false
 }
 
-// Success records a successful call and closes the Breaker.
+// Success records a successful call and closes the Breaker
 func (b *Breaker) Success() {
 	b.mu.Lock()
 	from := b.state
@@ -89,8 +85,7 @@ func (b *Breaker) Success() {
 	b.notify(from, Closed)
 }
 
-// Failure records a failed call. It opens the Breaker after threshold consecutive
-// failures, or at once if the trial call failed.
+// Failure opens the Breaker after threshold failures in a row, or at once if the trial call failed
 func (b *Breaker) Failure() {
 	b.mu.Lock()
 	from := b.state
@@ -108,14 +103,13 @@ func (b *Breaker) Failure() {
 	b.notify(from, to)
 }
 
-// State returns the current state.
 func (b *Breaker) State() State {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.state
 }
 
-// open must be called with mu held.
+// open must be called with mu held
 func (b *Breaker) open() {
 	b.state = Open
 	b.openedAt = b.now()
