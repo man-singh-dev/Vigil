@@ -21,6 +21,9 @@ type Handler struct {
 	queue        Queue
 	cameras      Cameras
 	shuttingDown atomic.Bool
+	accepted     atomic.Int64
+	rejected     atomic.Int64
+	invalid      atomic.Int64
 }
 
 func NewHandler(q Queue, c Cameras) *Handler {
@@ -30,6 +33,15 @@ func NewHandler(q Queue, c Cameras) *Handler {
 func (h *Handler) SetNotReady() {
 	h.shuttingDown.Store(true)
 }
+
+// Accepted returns how many requests were answered with 202
+func (h *Handler) Accepted() int64 { return h.accepted.Load() }
+
+// Rejected returns how many requests were answered with 429
+func (h *Handler) Rejected() int64 { return h.rejected.Load() }
+
+// Invalid returns how many requests were answered with 400 or 413
+func (h *Handler) Invalid() int64 { return h.invalid.Load() }
 
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
@@ -60,9 +72,11 @@ func (h *Handler) handleReadyz(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) enqueue(w http.ResponseWriter, j ingest.Job) {
 	if !h.queue.TrySubmit(j) {
+		h.rejected.Add(1)
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusTooManyRequests, "server busy, retry later")
 		return
 	}
+	h.accepted.Add(1)
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }

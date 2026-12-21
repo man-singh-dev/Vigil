@@ -102,7 +102,8 @@ It is deliberately small. No Kubernetes, Kafka, auth or UI. The goal is strong f
 | Reliability | Retry failed batches with exponential backoff and jitter | Implemented |
 | Reliability | Circuit breaker around MongoDB writes (closed, open, half-open) | Implemented |
 | Reliability | Bounded in-memory fallback buffer, drained after recovery | Implemented |
-| Operability | pprof endpoint | Planned |
+| Operability | pprof endpoint | Implemented |
+| Operability | Live metrics with expvar at /debug/vars | Implemented |
 | Decoupling _(optional, Stage 5)_ | Kafka between ingest and storage, partitioned by `camera_id`, idempotent consumer | Planned |
 | Deployment _(optional, Stage 6)_ | Dockerfile, Kubernetes manifests with probes and graceful termination | Planned |
 
@@ -232,7 +233,7 @@ All settings are environment variables. Invalid values (non-positive numbers, ba
 | `VIGIL_MONGO_URI` | `mongodb://localhost:27017` | Yes | MongoDB connection string (never logged, as it can contain a password) |
 | `VIGIL_MONGO_DB` | `vigil` | Yes | MongoDB database name |
 | `VIGIL_EVENT_TTL` | `168h` | Yes | Event retention, enforced by a TTL index on `received_at` |
-| `VIGIL_PPROF_ADDR` | `localhost:6060` | Parsed, not used | pprof listen address |
+| `VIGIL_PPROF_ADDR` | `localhost:6060` | Yes | Debug server for /debug/vars (metrics) and /debug/pprof (profiling); keep it on localhost |
 | `VIGIL_KAFKA_BROKERS` | _(unset)_ | Planned | _(optional)_ Comma-separated brokers |
 | `VIGIL_KAFKA_TOPIC` | `vigil.events` | Planned | _(optional)_ Topic for events |
 | `VIGIL_KAFKA_GROUP` | `vigil-consumer` | Planned | _(optional)_ Consumer group ID |
@@ -535,7 +536,7 @@ Being upfront about these:
   - [x] Retry failed writes with backoff and jitter
   - [x] Circuit breaker and bounded fallback buffer
   - [x] Chaos test: MongoDB stopped under load ([results](docs/benchmarks.md#mongodb-outage-step-34))
-  - [ ] Metrics with `expvar`
+  - [x] Metrics with `expvar`
 - [ ] Stage 4: pprof, profiling and tuning, max throughput and memory measurements
 - [ ] _(Optional)_ Stage 5: Kafka producer in ingest, separate consumer service, idempotent writes, lag measurements
 - [ ] _(Optional)_ Stage 6: Dockerfile, Kubernetes manifests, probes, zero-loss rolling update test

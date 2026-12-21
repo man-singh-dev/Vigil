@@ -17,11 +17,13 @@ const maxBodyBytes = 1 << 20
 func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	var hb model.Heartbeat
 	if status, msg, ok := decodeJSON(w, r, &hb); !ok {
+		h.invalid.Add(1)
 		writeError(w, status, msg)
 		return
 	}
 	now := h.now()
 	if err := hb.Validate(now); err != nil {
+		h.invalid.Add(1)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

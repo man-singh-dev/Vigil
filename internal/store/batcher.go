@@ -267,5 +267,11 @@ func (b *Batcher) Buffered() int64 { return b.buffered.Load() }
 // Dropped returns how many events were lost because the buffer was full
 func (b *Batcher) Dropped() int64 { return b.buf.dropped() }
 
+// BufferLen returns how many events are waiting in the buffer now
+func (b *Batcher) BufferLen() int { return b.buf.len() }
+
+// BreakerState returns the name of the circuit breaker's current state
+func (b *Batcher) BreakerState() string { return b.breaker.State().String() }
+
 // Unsaved returns how many events were still in the buffer when the Batcher stopped; it is 0 until then
 func (b *Batcher) Unsaved() int64 { return b.unsaved.Load() }

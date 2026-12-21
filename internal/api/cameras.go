@@ -51,6 +51,7 @@ func (h *Handler) handleGetCamera(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleListCameras(w http.ResponseWriter, r *http.Request) {
 	limit, err := parseLimit(r.URL.Query().Get("limit"))
 	if err != nil {
+		h.invalid.Add(1)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -65,6 +66,7 @@ func (h *Handler) handleListCameras(w http.ResponseWriter, r *http.Request) {
 	case "":
 		found = append(h.cameras.List(true, now), h.cameras.List(false, now)...)
 	default:
+		h.invalid.Add(1)
 		writeError(w, http.StatusBadRequest, `status must be "online" or "offline"`)
 		return
 	}

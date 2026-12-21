@@ -5,7 +5,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/man-singh-dev/vigil/internal/ingest"
 )
@@ -150,6 +152,48 @@ func TestReadyz(t *testing.T) {
 			h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			if rec.Code != http.StatusOK {
 				t.Errorf("healthz status = %d, want %d whatever readiness says", rec.Code, http.StatusOK)
+			}
+		})
+	}
+}
+
+func TestRequestCounters(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name         string
+		body         string
+		reject       bool
+		wantStatus   int
+		wantAccepted int64
+		wantRejected int64
+		wantInvalid  int64
+	}{
+		{name: "accepted", body: eventJSON("evt-1", "tamper", ""), wantStatus: http.StatusAccepted, wantAccepted: 1},
+		{name: "queue full", body: eventJSON("evt-1", "tamper", ""), reject: true, wantStatus: http.StatusTooManyRequests, wantRejected: 1},
+		{name: "invalid", body: eventJSON("", "tamper", ""), wantStatus: http.StatusBadRequest, wantInvalid: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := NewHandler(&fakeQueue{reject: tt.reject}, nil)
+			h.now = func() time.Time { return fixedNow }
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/events", strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			h.Routes().ServeHTTP(rec, req)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d (body: %q)", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if got := h.Accepted(); got != tt.wantAccepted {
+				t.Errorf("Accepted = %d, want %d", got, tt.wantAccepted)
+			}
+			if got := h.Rejected(); got != tt.wantRejected {
+				t.Errorf("Rejected = %d, want %d", got, tt.wantRejected)
+			}
+			if got := h.Invalid(); got != tt.wantInvalid {
+				t.Errorf("Invalid = %d, want %d", got, tt.wantInvalid)
 			}
 		})
 	}

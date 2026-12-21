@@ -41,6 +41,9 @@ const ensureIndexesTimeout = 10 * time.Second
 // batcherCloseTimeout leaves room for the final flushes, each bounded by the store's 5s flush timeout
 const batcherCloseTimeout = 10 * time.Second
 
+// debugShutdownTimeout is short because a running profile is not worth delaying the exit
+const debugShutdownTimeout = 2 * time.Second
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
@@ -95,6 +98,19 @@ func run() error {
 	pool.Start(context.Background())
 
 	h := api.NewHandler(pool, reg)
+	publishMetrics(h, pool, reg, batcher)
+
+	debugSrv := newDebugServer(cfg.PprofAddr)
+	go serveDebug(debugSrv)
+	// deferred so the metrics stay visible until everything else has stopped
+	defer func() {
+		debugCtx, cancelDebug := context.WithTimeout(context.Background(), debugShutdownTimeout)
+		defer cancelDebug()
+		if err := debugSrv.Shutdown(debugCtx); err != nil {
+			slog.Warn("debug server shutdown", "err", err)
+		}
+	}()
+
 	srv := &http.Server{
 		Handler:           h.Routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
