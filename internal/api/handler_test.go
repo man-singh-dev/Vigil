@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -26,6 +27,13 @@ func (f *fakeQueue) TrySubmit(j ingest.Job) bool {
 
 func (f *fakeQueue) Len() int { return f.queued }
 func (f *fakeQueue) Cap() int { return f.capacity }
+
+// fakeAcceptQueue keeps no jobs so a growing slice doesn't show up in the benchmarks
+type fakeAcceptQueue struct{}
+
+func (fakeAcceptQueue) TrySubmit(ingest.Job) bool { return true }
+func (fakeAcceptQueue) Len() int                  { return 0 }
+func (fakeAcceptQueue) Cap() int                  { return 1 }
 
 func TestRoutes(t *testing.T) {
 	tests := []struct {
@@ -197,4 +205,29 @@ func TestRequestCounters(t *testing.T) {
 			}
 		})
 	}
+}
+
+func benchmarkPost(b *testing.B, path string, body []byte) {
+	fixedNow := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	h := NewHandler(fakeAcceptQueue{}, nil)
+	h.now = func() time.Time { return fixedNow }
+	routes := h.Routes()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			b.Fatalf("status = %d, want %d (body: %q)", rec.Code, http.StatusAccepted, rec.Body.String())
+		}
+	}
+}
+
+func BenchmarkHeartbeat(b *testing.B) {
+	benchmarkPost(b, "/v1/heartbeat", []byte(`{"camera_id":"cam-000123","ts":"2026-12-01T09:59:30Z"}`))
+}
+
+func BenchmarkEvent(b *testing.B) {
+	benchmarkPost(b, "/v1/events", []byte(eventJSON("evt-1", "motion_detected", `"meta":{"zone":"entrance","floor":"2","lens":"wide"}`)))
 }

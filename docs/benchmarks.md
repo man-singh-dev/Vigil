@@ -231,3 +231,39 @@ The detection times are estimates: run 1's from the retry count (one batch retri
 - **Run 2's final `events stored` line wasn't captured:** Ctrl+C on a PowerShell pipeline (`| Tee-Object`) stops the pipeline before Vigil logs it. Use `cmd /c "go run ./cmd/vigil > vigil.log 2>&1"` to capture everything.
 - **The buffer is in memory.** A crash during an outage loses what is buffered, and an outage long enough to fill 50,000 slots drops the oldest events (counted).
 - One machine, as in the tests above.
+
+---
+
+## Hot-path microbenchmarks (Step 4.1)
+
+**Question:** how much does each piece of the per-request path cost, in time and memory?
+
+**Setup:** AMD Ryzen 7 5700U (8 cores, 16 threads), Windows, Go 1.27.1, on charger. Chrome and VS Code were open, which likely explains one slow heartbeat run (9,142 ns).
+
+```powershell
+go test "-run=^$" "-bench=." -benchmem -count=5 ./internal/api ./internal/ingest ./internal/registry
+```
+
+### Results (median of 5 runs)
+
+| Benchmark | Time | Memory | Allocations | Notes |
+|---|---|---|---|---|
+| `BenchmarkHeartbeat` | 7.9 µs | 7,259 B | 32 | one request through the real router, single goroutine |
+| `BenchmarkEvent` (3 meta keys) | 11.0 µs | 8,038 B | 38 | bigger body plus the `meta` map |
+| `BenchmarkTrySubmit` | 69 ns | 0 B | 0 | 16 goroutines; ~88% rejected (queue full) |
+| `BenchmarkTouchParallel`, 1 shard | 266 ns | 0 B | 0 | 16 goroutines |
+| `BenchmarkTouchParallel`, 16 shards | 67 ns | 0 B | 0 | 16 goroutines |
+| `BenchmarkTouchParallel`, 256 shards | 28.7 ns | 0 B | 0 | 16 goroutines |
+
+### What I concluded
+
+- **The handler is not a bottleneck.** About 8 µs per heartbeat is roughly 125,000 requests per second per core in the handler alone, far below the cost of a real network round trip. Vigil's throughput limit is more likely in HTTP and the network than in this code.
+- **Events cost about 40% more than heartbeats,** from the larger body and building the `meta` map.
+- **`TrySubmit` mostly measured the rejection path.** 16 goroutines submit much faster than 4 workers drain the queue, so ~88% of calls were rejected. The useful result: even when overloaded, the queue answers in nanoseconds with zero allocations, which is why returning 429 is so cheap. About 12% got in, roughly 1.7 million accepted jobs per second.
+- **Sharding pays off more with more threads.** With 16 threads, 256 shards are about 9× faster than one lock (266 → 28.7 ns), more than the ~4× measured at 8 cores earlier.
+
+### Limits
+
+- **The HTTP benchmarks include test overhead:** creating the request and the recorder happens inside the loop, so part of the time and the allocations belong to the test. A memory profile (Step 4.4) will show the split. Nothing is optimized until a profile shows it matters.
+- **Don't compare single-goroutine and parallel numbers directly.** Heartbeat and Event run on one goroutine; TrySubmit and Touch run on 16, and their ns/op is elapsed time divided by the calls from all threads.
+- **A bigger queue would not remove the rejections** in a long run: if producers are faster than consumers, any queue eventually fills. A queue absorbs bursts; it doesn't change the steady-state rate.

@@ -260,3 +260,27 @@ func TestProcessPanics(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkTrySubmit(b *testing.B) {
+	p := NewPool(4, 10000, processorFunc(func(context.Context, Job) {}))
+	p.Start(context.Background())
+
+	var rejected atomic.Int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if !p.TrySubmit(Job{}) {
+				rejected.Add(1)
+			}
+		}
+	})
+	b.StopTimer()
+	b.ReportMetric(float64(rejected.Load())/float64(b.N), "rejected/op")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.Shutdown(ctx); err != nil {
+		b.Fatalf("Shutdown: %v", err)
+	}
+}
