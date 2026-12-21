@@ -224,6 +224,7 @@ All settings are environment variables. Invalid values (non-positive numbers, ba
 | `VIGIL_OFFLINE_AFTER` | `30s` | Yes | A camera is offline after this much silence |
 | `VIGIL_BATCH_SIZE` | `500` | Yes | Max events per MongoDB write |
 | `VIGIL_BATCH_INTERVAL` | `200ms` | Yes | Max wait before flushing a partial batch |
+| `VIGIL_BREAKER_THRESHOLD` | `3` | Yes | Failed MongoDB writes in a row before the circuit breaker opens |
 | `VIGIL_MONGO_URI` | `mongodb://localhost:27017` | Yes | MongoDB connection string (never logged, as it can contain a password) |
 | `VIGIL_MONGO_DB` | `vigil` | Yes | MongoDB database name |
 | `VIGIL_EVENT_TTL` | `168h` | Yes | Event retention, enforced by a TTL index on `received_at` |

@@ -38,7 +38,7 @@ func Load() (Config, error) {
 		BatchSize:        l.positiveInt("VIGIL_BATCH_SIZE", 500),
 		BatchInterval:    l.positiveDuration("VIGIL_BATCH_INTERVAL", 200*time.Millisecond),
 		FlushRetries:     l.nonNegativeInt("VIGIL_FLUSH_RETRIES", 3),
-		BreakerThreshold: l.positiveInt("VIGIL_BREAKER_THRESHOLD", 5),
+		BreakerThreshold: l.positiveInt("VIGIL_BREAKER_THRESHOLD", 3),
 		BreakerCooldown:  l.positiveDuration("VIGIL_BREAKER_COOLDOWN", 10*time.Second),
 		BufferSize:       l.positiveInt("VIGIL_BUFFER_SIZE", 50000),
 		MongoURI:         l.str("VIGIL_MONGO_URI", "mongodb://localhost:27017"),

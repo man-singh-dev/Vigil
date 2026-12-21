@@ -14,6 +14,9 @@ import (
 // disconnectTimeout bounds cleanup after a failed ping, when the caller's ctx may already be done
 const disconnectTimeout = 5 * time.Second
 
+// serverSelectionTimeout is well under flushTimeout so an outage fails each attempt quickly and opens the breaker sooner
+const serverSelectionTimeout = 2 * time.Second
+
 const duplicateKeyCode = 11000
 
 // Store holds the mongodb client and the collections vigil writes to
@@ -24,7 +27,7 @@ type Store struct {
 
 // Connect creates a client for uri and pings the server, so a returned Store is known to be reachable
 func Connect(ctx context.Context, uri, dbName string) (*Store, error) {
-	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetServerSelectionTimeout(serverSelectionTimeout))
 	if err != nil {
 		return nil, fmt.Errorf("new client: %w", err)
 	}

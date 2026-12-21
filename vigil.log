@@ -1,0 +1,8 @@
+{"time":"2026-12-21T21:06:48.4607806+05:30","level":"INFO","msg":"mongodb connected","db":"vigil"}
+{"time":"2026-12-21T21:06:48.4639022+05:30","level":"INFO","msg":"mongodb indexes ready","event_ttl":"168h0m0s"}
+{"time":"2026-12-21T21:06:48.4663254+05:30","level":"INFO","msg":"server starting","addr":"[::]:8080","workers":64,"queue_size":10000,"shards":256,"offline_after":"30s","flush_retries":3,"breaker_threshold":3,"breaker_cooldown":"10s","buffer_size":50000}
+{"time":"2026-12-21T21:11:52.2829066+05:30","level":"INFO","msg":"shutdown started"}
+{"time":"2026-12-21T21:11:52.2829066+05:30","level":"INFO","msg":"shutdown complete","took":"0s"}
+{"time":"2026-12-21T21:11:52.2829066+05:30","level":"INFO","msg":"drain started","queued":0}
+{"time":"2026-12-21T21:11:52.2829066+05:30","level":"INFO","msg":"drain complete","took":"0s","cameras":0}
+{"time":"2026-12-21T21:11:52.2834525+05:30","level":"INFO","msg":"events stored","written":0,"failed":0,"retries":0,"buffered":0,"dropped":0,"unsaved":0}

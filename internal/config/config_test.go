@@ -23,7 +23,7 @@ func defaults() Config {
 		BatchSize:        500,
 		BatchInterval:    200 * time.Millisecond,
 		FlushRetries:     3,
-		BreakerThreshold: 5,
+		BreakerThreshold: 3,
 		BreakerCooldown:  10 * time.Second,
 		BufferSize:       50000,
 		MongoURI:         "mongodb://localhost:27017",
