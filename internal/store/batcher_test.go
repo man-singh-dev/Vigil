@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/man-singh-dev/vigil/internal/breaker"
 	"github.com/man-singh-dev/vigil/internal/model"
 )
 
@@ -26,6 +27,7 @@ func (f *fakeWriter) InsertEvents(_ context.Context, docs []eventDoc) error {
 	f.mu.Lock()
 	f.batches = append(f.batches, docs)
 	calls := len(f.batches)
+	err := f.err
 	f.mu.Unlock()
 	select {
 	case f.flushed <- len(docs):
@@ -34,7 +36,13 @@ func (f *fakeWriter) InsertEvents(_ context.Context, docs []eventDoc) error {
 	if f.failFirst > 0 && calls > f.failFirst {
 		return nil
 	}
-	return f.err
+	return err
+}
+
+func (f *fakeWriter) recover() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = nil
 }
 
 func (f *fakeWriter) sizes() []int {
@@ -53,6 +61,28 @@ func testEvent(i int) model.Event {
 	return model.Event{EventID: fmt.Sprintf("evt-%d", i), CameraID: "cam-1", Type: "motion_detected", TS: fixedNow}
 }
 
+// testConfig returns a valid BatcherConfig whose breaker stays closed unless a test lowers the threshold
+func testConfig(size int, interval time.Duration, retries int) BatcherConfig {
+	return BatcherConfig{
+		Size: size, Interval: interval, Retries: retries,
+		BreakerThreshold: 1000, BreakerCooldown: 20 * time.Millisecond, BufferSize: 1000,
+	}
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for !cond() {
+		select {
+		case <-deadline:
+			t.Fatalf("timed out waiting for %s", what)
+		case <-tick.C:
+		}
+	}
+}
+
 func closeBatcher(t *testing.T, b *Batcher) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -64,25 +94,28 @@ func closeBatcher(t *testing.T, b *Batcher) {
 
 func TestNewBatcherPanics(t *testing.T) {
 	tests := []struct {
-		name     string
-		size     int
-		interval time.Duration
-		retries  int
+		name   string
+		change func(c *BatcherConfig)
 	}{
-		{name: "zero size", size: 0, interval: time.Second},
-		{name: "zero interval", size: 1, interval: 0},
-		{name: "negative interval", size: 1, interval: -time.Second},
-		{name: "negative retries", size: 1, interval: time.Second, retries: -1},
+		{name: "zero size", change: func(c *BatcherConfig) { c.Size = 0 }},
+		{name: "zero interval", change: func(c *BatcherConfig) { c.Interval = 0 }},
+		{name: "negative interval", change: func(c *BatcherConfig) { c.Interval = -time.Second }},
+		{name: "negative retries", change: func(c *BatcherConfig) { c.Retries = -1 }},
+		{name: "zero breaker threshold", change: func(c *BatcherConfig) { c.BreakerThreshold = 0 }},
+		{name: "zero breaker cooldown", change: func(c *BatcherConfig) { c.BreakerCooldown = 0 }},
+		{name: "zero buffer size", change: func(c *BatcherConfig) { c.BufferSize = 0 }},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig(1, time.Second, 0)
+			tt.change(&cfg)
 			defer func() {
 				if recover() == nil {
 					t.Error("NewBatcher did not panic")
 				}
 			}()
-			NewBatcher(&fakeWriter{}, tt.size, tt.interval, tt.retries)
+			NewBatcher(&fakeWriter{}, cfg)
 		})
 	}
 }
@@ -104,7 +137,7 @@ func TestBatcherFlush(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fakeWriter{flushed: make(chan int, 10)}
-			b := NewBatcher(f, tt.size, tt.interval, 0)
+			b := NewBatcher(f, testConfig(tt.size, tt.interval, 0))
 			b.Start()
 
 			for i := range tt.events {
@@ -136,7 +169,7 @@ func TestBatcherFlush(t *testing.T) {
 
 func TestBatcherNoEmptyFlushes(t *testing.T) {
 	f := &fakeWriter{flushed: make(chan int, 10)}
-	b := NewBatcher(f, 10, time.Millisecond, 0)
+	b := NewBatcher(f, testConfig(10, time.Millisecond, 0))
 	b.Start()
 
 	// about 50 ticks pass with nothing queued, so any flush is a failure
@@ -153,7 +186,7 @@ func TestBatcherNoEmptyFlushes(t *testing.T) {
 }
 
 func TestBatcherAddAfterClose(t *testing.T) {
-	b := NewBatcher(&fakeWriter{}, 10, time.Hour, 0)
+	b := NewBatcher(&fakeWriter{}, testConfig(10, time.Hour, 0))
 	b.Start()
 	closeBatcher(t, b)
 
@@ -170,7 +203,7 @@ func TestBatcherConcurrentAdd(t *testing.T) {
 		total      = goroutines * perG
 	)
 	f := &fakeWriter{}
-	b := NewBatcher(f, 7, time.Millisecond, 0)
+	b := NewBatcher(f, testConfig(7, time.Millisecond, 0))
 	b.Start()
 
 	var wg sync.WaitGroup
@@ -214,18 +247,22 @@ func TestBatcherRetries(t *testing.T) {
 		wantCalls   int
 		wantWritten int64
 		wantFailed  int64
+		wantUnsaved int64
 		wantRetries int64
 	}{
 		{name: "fails twice then succeeds", retries: 3, failFirst: 2, retryable: true, wantCalls: 3, wantWritten: 3, wantRetries: 2},
-		{name: "out of retries", retries: 2, retryable: true, wantCalls: 3, wantFailed: 3, wantRetries: 2},
+		{name: "out of retries", retries: 2, retryable: true, wantCalls: 3, wantUnsaved: 3, wantRetries: 2},
 		{name: "not retryable", retries: 3, retryable: false, wantCalls: 1, wantFailed: 3},
-		{name: "zero retries", retries: 0, retryable: true, wantCalls: 1, wantFailed: 3},
+		{name: "zero retries", retries: 0, retryable: true, wantCalls: 1, wantUnsaved: 3},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &fakeWriter{err: errTemporary, failFirst: tt.failFirst}
-			b := NewBatcher(f, 3, time.Hour, tt.retries)
+			cfg := testConfig(3, time.Hour, tt.retries)
+			// the breaker opens on the last attempt so Close doesn't try the batch again
+			cfg.BreakerThreshold, cfg.BreakerCooldown = tt.retries+1, time.Hour
+			b := NewBatcher(f, cfg)
 			b.retryBase, b.retryMax = time.Millisecond, time.Millisecond
 			b.isRetryable = func(err error) bool { return tt.retryable && errors.Is(err, errTemporary) }
 			b.Start()
@@ -251,6 +288,9 @@ func TestBatcherRetries(t *testing.T) {
 			if got := b.Failed(); got != tt.wantFailed {
 				t.Errorf("Failed = %d, want %d", got, tt.wantFailed)
 			}
+			if got := b.Unsaved(); got != tt.wantUnsaved {
+				t.Errorf("Unsaved = %d, want %d", got, tt.wantUnsaved)
+			}
 			if got := b.Retries(); got != tt.wantRetries {
 				t.Errorf("Retries = %d, want %d", got, tt.wantRetries)
 			}
@@ -261,7 +301,7 @@ func TestBatcherRetries(t *testing.T) {
 func TestBatcherCloseStopsRetryWait(t *testing.T) {
 	const retryWait = 10 * time.Second
 	f := &fakeWriter{err: context.DeadlineExceeded, flushed: make(chan int, 10)}
-	b := NewBatcher(f, 1, time.Hour, 100)
+	b := NewBatcher(f, testConfig(1, time.Hour, 100))
 	b.retryBase, b.retryMax = retryWait, retryWait
 	b.Start()
 
@@ -287,7 +327,112 @@ func TestBatcherCloseStopsRetryWait(t *testing.T) {
 	if took := time.Since(start); took >= retryWait {
 		t.Errorf("batcher stopped after %v, want well under the %v retry wait", took, retryWait)
 	}
-	if got := b.Failed(); got != 1 {
-		t.Errorf("Failed = %d, want 1", got)
+	if got := b.Unsaved(); got != 1 {
+		t.Errorf("Unsaved = %d, want 1", got)
+	}
+}
+
+func TestBatcherOutage(t *testing.T) {
+	const total = 50
+	f := &fakeWriter{err: context.DeadlineExceeded, failFirst: 8}
+	cfg := testConfig(5, 5*time.Millisecond, 1)
+	cfg.BreakerThreshold = 2
+	b := NewBatcher(f, cfg)
+	b.retryBase, b.retryMax = time.Millisecond, time.Millisecond
+	b.Start()
+
+	for i := range total {
+		b.Add(testEvent(i), fixedNow)
+	}
+	waitFor(t, "every event to be written", func() bool { return b.Written() == total })
+	closeBatcher(t, b)
+
+	seen := map[string]bool{}
+	for _, batch := range f.batches[f.failFirst:] {
+		for _, d := range batch {
+			seen[d.EventID] = true
+		}
+	}
+	if len(seen) != total {
+		t.Errorf("stored %d distinct events, want %d", len(seen), total)
+	}
+	if got := b.Buffered(); got < 1 || got > total {
+		t.Errorf("Buffered = %d, want 1 to %d", got, total)
+	}
+	if b.Dropped() != 0 || b.Unsaved() != 0 {
+		t.Errorf("Dropped = %d, Unsaved = %d, want 0 and 0", b.Dropped(), b.Unsaved())
+	}
+}
+
+func TestBatcherOpenBreakerSkipsWriter(t *testing.T) {
+	const total = 10
+	f := &fakeWriter{err: context.DeadlineExceeded}
+	cfg := testConfig(1, time.Millisecond, 0)
+	cfg.BreakerThreshold, cfg.BreakerCooldown = 1, time.Hour
+	b := NewBatcher(f, cfg)
+	b.Start()
+
+	for i := range total {
+		b.Add(testEvent(i), fixedNow)
+	}
+	waitFor(t, "every event to be buffered", func() bool { return b.Buffered() == total })
+	closeBatcher(t, b)
+
+	if got := len(f.sizes()); got != 1 {
+		t.Errorf("writer called %d times, want 1", got)
+	}
+	if got := b.Unsaved(); got != total {
+		t.Errorf("Unsaved = %d, want %d", got, total)
+	}
+}
+
+func TestBatcherBufferOverflow(t *testing.T) {
+	const total = 100
+	f := &fakeWriter{err: context.DeadlineExceeded}
+	cfg := testConfig(5, 5*time.Millisecond, 0)
+	cfg.BreakerThreshold, cfg.BufferSize = 1, 20
+	b := NewBatcher(f, cfg)
+	b.Start()
+
+	for i := range total {
+		b.Add(testEvent(i), fixedNow)
+	}
+	waitFor(t, "every event to be buffered", func() bool { return b.Buffered() == total })
+	f.recover()
+	waitFor(t, "the buffer to empty", func() bool { return b.Written()+b.Dropped() == total })
+	closeBatcher(t, b)
+
+	if got := b.Written() + b.Dropped(); got != total {
+		t.Errorf("Written + Dropped = %d, want %d", got, total)
+	}
+	if b.Dropped() == 0 {
+		t.Error("Dropped = 0, want more than 0")
+	}
+}
+
+func TestBatcherNonRetryableError(t *testing.T) {
+	const total = 3
+	f := &fakeWriter{err: errors.New("bad document")}
+	cfg := testConfig(1, time.Hour, 3)
+	cfg.BreakerThreshold = 1
+	b := NewBatcher(f, cfg)
+	b.Start()
+
+	for i := range total {
+		b.Add(testEvent(i), fixedNow)
+	}
+	closeBatcher(t, b)
+
+	if got := len(f.sizes()); got != total {
+		t.Errorf("writer called %d times, want %d", got, total)
+	}
+	if got := b.Failed(); got != total {
+		t.Errorf("Failed = %d, want %d", got, total)
+	}
+	if got := b.Buffered(); got != 0 {
+		t.Errorf("Buffered = %d, want 0", got)
+	}
+	if got := b.breaker.State(); got != breaker.Closed {
+		t.Errorf("breaker state = %v, want %v", got, breaker.Closed)
 	}
 }

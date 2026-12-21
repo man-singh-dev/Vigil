@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/man-singh-dev/vigil/internal/backoff"
+	"github.com/man-singh-dev/vigil/internal/breaker"
 	"github.com/man-singh-dev/vigil/internal/model"
 )
 
@@ -20,8 +22,17 @@ const (
 	flushRetryMax  = 2 * time.Second
 )
 
+// errBreakerOpen means a batch went to the buffer without a write attempt because the breaker refused it
+var errBreakerOpen = errors.New("circuit breaker open")
+
 type eventWriter interface {
 	InsertEvents(ctx context.Context, docs []eventDoc) error
+}
+
+// BatcherConfig holds the limits and timings of a Batcher
+type BatcherConfig struct {
+	Size, Retries, BreakerThreshold, BufferSize int
+	Interval, BreakerCooldown                   time.Duration
 }
 
 // Batcher collects events and writes them when a batch is full or the interval passes, whichever comes first
@@ -33,11 +44,15 @@ type Batcher struct {
 	retryBase   time.Duration
 	retryMax    time.Duration
 	isRetryable func(error) bool
+	breaker     *breaker.Breaker
+	buf         *buffer
 	docs        chan eventDoc
 	done        chan struct{}
 	written     atomic.Int64
 	failed      atomic.Int64
 	retried     atomic.Int64
+	buffered    atomic.Int64
+	unsaved     atomic.Int64
 
 	// ctx is cancelled when Close runs out of time so a retry wait ends at once
 	ctx    context.Context
@@ -47,27 +62,41 @@ type Batcher struct {
 	closed bool
 }
 
-// NewBatcher returns a Batcher that writes to w and retries a failed batch up to retries times; call Start before Add
-func NewBatcher(w eventWriter, size int, interval time.Duration, retries int) *Batcher {
-	if size < 1 {
-		panic(fmt.Sprintf("store: size must be at least 1, got %d", size))
+// NewBatcher returns a Batcher that writes to w and keeps events in memory while the database is down; call Start before Add
+func NewBatcher(w eventWriter, cfg BatcherConfig) *Batcher {
+	if cfg.Size < 1 {
+		panic(fmt.Sprintf("store: size must be at least 1, got %d", cfg.Size))
 	}
-	if interval <= 0 {
-		panic(fmt.Sprintf("store: interval must be positive, got %v", interval))
+	if cfg.Interval <= 0 {
+		panic(fmt.Sprintf("store: interval must be positive, got %v", cfg.Interval))
 	}
-	if retries < 0 {
-		panic(fmt.Sprintf("store: retries must be 0 or more, got %d", retries))
+	if cfg.Retries < 0 {
+		panic(fmt.Sprintf("store: retries must be 0 or more, got %d", cfg.Retries))
+	}
+	if cfg.BreakerThreshold < 1 {
+		panic(fmt.Sprintf("store: breaker threshold must be at least 1, got %d", cfg.BreakerThreshold))
+	}
+	if cfg.BreakerCooldown <= 0 {
+		panic(fmt.Sprintf("store: breaker cooldown must be positive, got %v", cfg.BreakerCooldown))
+	}
+	if cfg.BufferSize < 1 {
+		panic(fmt.Sprintf("store: buffer size must be at least 1, got %d", cfg.BufferSize))
+	}
+	onChange := func(from, to breaker.State) {
+		slog.Warn("circuit breaker changed", "from", from, "to", to)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Batcher{
 		w:           w,
-		size:        size,
-		interval:    interval,
-		retries:     retries,
+		size:        cfg.Size,
+		interval:    cfg.Interval,
+		retries:     cfg.Retries,
 		retryBase:   flushRetryBase,
 		retryMax:    flushRetryMax,
 		isRetryable: IsRetryable,
-		docs:        make(chan eventDoc, size),
+		breaker:     breaker.New(cfg.BreakerThreshold, cfg.BreakerCooldown, time.Now, onChange),
+		buf:         newBuffer(cfg.BufferSize),
+		docs:        make(chan eventDoc, cfg.Size),
 		done:        make(chan struct{}),
 		ctx:         ctx,
 		cancel:      cancel,
@@ -91,38 +120,88 @@ func (b *Batcher) run() {
 		case doc, ok := <-b.docs:
 			if !ok {
 				if len(batch) > 0 {
-					b.flush(batch)
+					_ = b.flush(batch, true)
 				}
+				b.drainAll()
+				b.unsaved.Store(int64(b.buf.len()))
 				return
 			}
 			batch = append(batch, doc)
 			if len(batch) >= b.size {
-				b.flush(batch)
+				if b.flush(batch, true) == nil {
+					_ = b.drainOne()
+				}
 				batch = make([]eventDoc, 0, b.size)
 			}
 		case <-ticker.C:
 			if len(batch) > 0 {
-				b.flush(batch)
+				_ = b.flush(batch, true)
 				batch = make([]eventDoc, 0, b.size)
 			}
+			_ = b.drainOne()
 		}
 	}
 }
 
-// flush retries temporary errors with the same documents, which is safe because duplicates count as stored
-func (b *Batcher) flush(batch []eventDoc) {
+// drainOne flushes at most one batch from the buffer so catching up can't starve new events
+func (b *Batcher) drainOne() error {
+	batch := b.buf.drain(b.size)
+	if len(batch) == 0 {
+		return nil
+	}
+	return b.flush(batch, false)
+}
+
+// drainAll leaves the breaker check to flush because asking twice would waste the single trial call after a cooldown
+func (b *Batcher) drainAll() {
+	for b.buf.len() > 0 && b.ctx.Err() == nil {
+		if errors.Is(b.drainOne(), errBreakerOpen) {
+			return
+		}
+	}
+}
+
+// flush writes batch or moves it to the buffer; resending the same documents is safe because duplicates count as stored
+func (b *Batcher) flush(batch []eventDoc, isNew bool) error {
 	for attempt := 0; ; attempt++ {
+		if !b.breaker.Allow() {
+			b.keep(batch, isNew)
+			return errBreakerOpen
+		}
+		if attempt > 0 {
+			b.retried.Add(1)
+		}
+
 		err := b.insert(batch)
 		if err == nil {
+			b.breaker.Success()
 			b.written.Add(int64(len(batch)))
-			return
+			return nil
 		}
-		if attempt >= b.retries || !b.isRetryable(err) || !b.wait(attempt) {
+		if !b.isRetryable(err) {
+			// the database answered, so a trial call must be settled or the breaker would refuse every later call
+			if b.breaker.State() == breaker.HalfOpen {
+				b.breaker.Success()
+			}
 			b.failed.Add(int64(len(batch)))
 			slog.Error("flush events failed", "batch_size", len(batch), "attempts", attempt+1, "err", err)
-			return
+			return err
 		}
-		b.retried.Add(1)
+
+		b.breaker.Failure()
+		if attempt >= b.retries || !b.wait(attempt) {
+			b.keep(batch, isNew)
+			slog.Warn("flush events postponed", "batch_size", len(batch), "attempts", attempt+1, "err", err)
+			return err
+		}
+	}
+}
+
+// keep counts only new batches so an event that returns to the buffer is not counted twice
+func (b *Batcher) keep(batch []eventDoc, isNew bool) {
+	b.buf.push(batch)
+	if isNew {
+		b.buffered.Add(int64(len(batch)))
 	}
 }
 
@@ -176,8 +255,17 @@ func (b *Batcher) Close(ctx context.Context) error {
 // Written returns how many events have been written successfully
 func (b *Batcher) Written() int64 { return b.written.Load() }
 
-// Failed returns how many events were dropped because their batch failed to write
+// Failed returns how many events were rejected by the database with an error that a retry can't fix
 func (b *Batcher) Failed() int64 { return b.failed.Load() }
 
 // Retries returns how many times a failed batch was tried again
 func (b *Batcher) Retries() int64 { return b.retried.Load() }
+
+// Buffered returns how many events have entered the buffer, counting each event once
+func (b *Batcher) Buffered() int64 { return b.buffered.Load() }
+
+// Dropped returns how many events were lost because the buffer was full
+func (b *Batcher) Dropped() int64 { return b.buf.dropped() }
+
+// Unsaved returns how many events were still in the buffer when the Batcher stopped; it is 0 until then
+func (b *Batcher) Unsaved() int64 { return b.unsaved.Load() }

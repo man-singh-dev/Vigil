@@ -74,7 +74,14 @@ func run() error {
 	}
 	slog.Info("mongodb indexes ready", "event_ttl", cfg.EventTTL.String())
 
-	batcher := store.NewBatcher(st, cfg.BatchSize, cfg.BatchInterval, cfg.FlushRetries)
+	batcher := store.NewBatcher(st, store.BatcherConfig{
+		Size:             cfg.BatchSize,
+		Interval:         cfg.BatchInterval,
+		Retries:          cfg.FlushRetries,
+		BreakerThreshold: cfg.BreakerThreshold,
+		BreakerCooldown:  cfg.BreakerCooldown,
+		BufferSize:       cfg.BufferSize,
+	})
 	batcher.Start()
 
 	ln, err := net.Listen("tcp", cfg.Addr)
@@ -96,7 +103,7 @@ func run() error {
 		IdleTimeout:       idleTimeout,
 	}
 
-	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards, "offline_after", cfg.OfflineAfter.String(), "flush_retries", cfg.FlushRetries)
+	slog.Info("server starting", "addr", ln.Addr().String(), "workers", cfg.Workers, "queue_size", cfg.QueueSize, "shards", cfg.Shards, "offline_after", cfg.OfflineAfter.String(), "flush_retries", cfg.FlushRetries, "breaker_threshold", cfg.BreakerThreshold, "breaker_cooldown", cfg.BreakerCooldown.String(), "buffer_size", cfg.BufferSize)
 	serveErr := serve(ctx, srv, ln, h.SetNotReady)
 
 	slog.Info("drain started", "queued", pool.Len())
@@ -113,7 +120,7 @@ func run() error {
 	if err := batcher.Close(flushCtx); err != nil {
 		return errors.Join(serveErr, fmt.Errorf("flush events: %w", err))
 	}
-	slog.Info("events stored", "written", batcher.Written(), "failed", batcher.Failed(), "retries", batcher.Retries())
+	slog.Info("events stored", "written", batcher.Written(), "failed", batcher.Failed(), "retries", batcher.Retries(), "buffered", batcher.Buffered(), "dropped", batcher.Dropped(), "unsaved", batcher.Unsaved())
 
 	closeCtx, cancelClose := context.WithTimeout(context.Background(), mongoCloseTimeout)
 	defer cancelClose()
