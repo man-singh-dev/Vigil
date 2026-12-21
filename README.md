@@ -6,7 +6,7 @@
 
 Vigil is a small, focused backend that simulates the ingest layer of a Video Management System (VMS). Cameras send heartbeats and events (e.g. `motion_detected`). Vigil ingests them concurrently, pushes back with `429` when it is overloaded, tracks which cameras are online in a sharded in-memory registry, and stores events in MongoDB in batches, exactly once, even when they are sent more than once.
 
-> **Status:** Stages 1 and 2 are complete: ingest server, worker pool, graceful shutdown, simulator, sharded registry, offline detection, camera query API, and batched, idempotent MongoDB storage, all measured end to end. Stage 3 (retries, circuit breaker and fallback buffer for MongoDB failures) is next. Every number in this README comes from [docs/benchmarks.md](docs/benchmarks.md). Anything not measured yet is marked TBD.
+> **Status:** Stages 1 and 2 are complete, and Stage 3's reliability work is in: failed MongoDB writes are retried with backoff, a circuit breaker stops calling MongoDB during an outage, and a bounded in-memory buffer holds events until it is back. A chaos test (MongoDB stopped for 30s under load) lost **0 events**. Metrics (Step 3.6) are next. Every number in this README comes from [docs/benchmarks.md](docs/benchmarks.md). Anything not measured yet is marked TBD.
 >
 > **Scope:** Stages 1 to 4 are the core project. Stages 5 (Kafka) and 6 (Docker/Kubernetes) are **optional extensions** that I will add only after the core is solid and measured. Sections marked _(optional)_ describe planned work, not finished work.
 
@@ -17,6 +17,7 @@ Vigil is a small, focused backend that simulates the ingest layer of a Video Man
 - **Ingest with backpressure.** `POST /v1/heartbeat` and `POST /v1/events` validate the body, push a job onto a bounded channel, and return `202`. When the channel is full, they return `429` with `Retry-After: 1` right away.
 - **Batched, idempotent storage.** Events are written to MongoDB with one `InsertMany` per 500 events or per 200ms, whichever comes first. A unique index on `(camera_id, event_id)` plus unordered inserts make resent events harmless: in a load test with **29,370 retries, MongoDB held zero duplicates**, and every event that got through was stored exactly once. [Details](docs/benchmarks.md#end-to-end-with-mongodb-step-29)
 - **Backpressure all the way to the camera.** If MongoDB slows down, the batcher blocks, the workers wait, the queue fills and cameras get `429`s, instead of Vigil buffering in memory until it crashes. Measured: with a deliberately tiny Vigil, batch size 500 gave **0 rejections** at ~4,500 requests/s, and batch size 1 gave **52,654**.
+- **Survives a MongoDB outage.** Failed writes are retried with backoff; after 3 failures in a row a circuit breaker stops calling MongoDB and batches go into a bounded buffer, written once MongoDB is back. Chaos test with MongoDB stopped for 30s under ~1,200 requests/s: **12,000 of 12,000 events stored, 0 rejections**. The first run of that test found that detection took ~25s and cost 1,143 events; see the bottleneck log. [Details](docs/benchmarks.md#mongodb-outage-step-34)
 - **Offline detection.** A camera is offline after 30s of silence. The API computes this on every read, so it's never stale, and a background tracker logs each `camera offline` / `camera back online` transition once.
 - **Sharded registry, measured.** With 256 shards, each with its own lock, `Touch` ran at **28.0M ops/s vs 6.9M ops/s** for a single lock at 8 cores on an 8-core laptop (about 4×). On a 2-core VM, sharding was **slower** than one lock. [Details](docs/benchmarks.md)
 - **Graceful shutdown with no lost events.** On SIGINT/SIGTERM: readiness off → HTTP shutdown → queue drained → last batch flushed → MongoDB closed. Each step stops a producer before its consumer.
@@ -98,9 +99,9 @@ It is deliberately small. No Kubernetes, Kafka, auth or UI. The goal is strong f
 | Storage | Idempotent writes: duplicate events count as stored | Implemented |
 | Proof | Camera simulator with latency percentiles and same-ID event retries | Implemented |
 | Proof | End-to-end load tests with MongoDB | Implemented |
-| Reliability | Retry failed batches with exponential backoff and jitter | Planned (Stage 3) |
-| Reliability | Circuit breaker | Planned (Stage 3) |
-| Reliability | Bounded in-memory fallback buffer | Planned (Stage 3) |
+| Reliability | Retry failed batches with exponential backoff and jitter | Implemented |
+| Reliability | Circuit breaker around MongoDB writes (closed, open, half-open) | Implemented |
+| Reliability | Bounded in-memory fallback buffer, drained after recovery | Implemented |
 | Operability | pprof endpoint | Planned |
 | Decoupling _(optional, Stage 5)_ | Kafka between ingest and storage, partitioned by `camera_id`, idempotent consumer | Planned |
 | Deployment _(optional, Stage 6)_ | Dockerfile, Kubernetes manifests with probes and graceful termination | Planned |
@@ -156,7 +157,7 @@ Vigil pings MongoDB at startup and **exits if it can't reach it** within 5 secon
 go run ./cmd/vigil
 ```
 
-The server logs JSON to stdout: startup settings, `camera offline` / `camera back online` transitions, and at shutdown, `events stored` with how many events were written and how many failed.
+The server logs JSON to stdout: startup settings, `camera offline` / `camera back online` transitions, `circuit breaker changed` with the old and new state, and at shutdown, `events stored` with `written`, `failed`, `retries`, `buffered`, `dropped` and `unsaved`.
 
 ### Run the camera simulator
 
@@ -224,7 +225,10 @@ All settings are environment variables. Invalid values (non-positive numbers, ba
 | `VIGIL_OFFLINE_AFTER` | `30s` | Yes | A camera is offline after this much silence |
 | `VIGIL_BATCH_SIZE` | `500` | Yes | Max events per MongoDB write |
 | `VIGIL_BATCH_INTERVAL` | `200ms` | Yes | Max wait before flushing a partial batch |
+| `VIGIL_FLUSH_RETRIES` | `3` | Yes | Retries for a failed MongoDB write (0 never retries) |
 | `VIGIL_BREAKER_THRESHOLD` | `3` | Yes | Failed MongoDB writes in a row before the circuit breaker opens |
+| `VIGIL_BREAKER_COOLDOWN` | `10s` | Yes | How long the breaker stays open before one trial write |
+| `VIGIL_BUFFER_SIZE` | `50000` | Yes | Events the fallback buffer holds while MongoDB is down; when full, the oldest are dropped and counted |
 | `VIGIL_MONGO_URI` | `mongodb://localhost:27017` | Yes | MongoDB connection string (never logged, as it can contain a password) |
 | `VIGIL_MONGO_DB` | `vigil` | Yes | MongoDB database name |
 | `VIGIL_EVENT_TTL` | `168h` | Yes | Event retention, enforced by a TTL index on `received_at` |
@@ -330,6 +334,7 @@ Each implemented decision, with context, alternatives and tradeoffs, is written 
 - **Unordered inserts and duplicates-as-success:** retries are always safe, and one bad event can't block a batch.
 - **Fail fast on MongoDB at startup, but keep it out of readiness.**
 - **Shutdown in data-flow order:** HTTP → pool drain → final flush → MongoDB close.
+- **Retry, circuit breaker and bounded buffer for MongoDB failures**, with failure detection fast enough to finish before the queue fills.
 
 **Dependencies.** Only the standard library, plus the official MongoDB Go driver (`go.mongodb.org/mongo-driver/v2`).
 
@@ -345,9 +350,12 @@ Each implemented decision, with context, alternatives and tradeoffs, is written 
 | Worker panics | Recovered, logged with stack trace, counted; worker keeps running | Implemented |
 | MongoDB unreachable at startup | Vigil exits after 5s with an error | Implemented |
 | `SIGINT` / `SIGTERM` | Readiness off, stop accepting requests, drain queue, flush the last batch, close MongoDB (10s timeout each) | Implemented |
-| MongoDB write fails | Batch logged and counted in `failed`; **events lost** | Implemented (no retry yet) |
-| MongoDB write fails | Retry with exponential backoff + jitter | Planned (Stage 3) |
-| MongoDB down for a while | Circuit breaker opens; events go to a bounded in-memory buffer; oldest dropped if full, and a counter records the drops | Planned (Stage 3) |
+| MongoDB write fails briefly | Retried up to 3 times with exponential backoff + jitter; safe because duplicates count as stored | Implemented |
+| MongoDB down | After 3 failed attempts in a row (2s each), the circuit breaker opens; batches go straight into a bounded buffer without calling MongoDB; every 10s one trial write tests it | Implemented |
+| MongoDB back | Trial write succeeds, breaker closes, buffer drains one batch per write and per tick | Implemented |
+| Outage longer than the buffer | Oldest buffered events dropped and counted in `dropped` | Implemented |
+| Bad batch (MongoDB answers with an error) | Counted in `failed` and logged; not retried, not buffered, doesn't open the breaker | Implemented |
+| Shutdown during an outage | Drains what it can in the time allowed; the rest is counted in `unsaved` | Implemented |
 
 ---
 
@@ -398,6 +406,8 @@ Only measured rows are filled in. Hardware, methodology and raw output are in [d
 | Same, with batch size 1 instead of 500 | 52,654 rejections (65% of requests) |
 | Events stored vs events accepted | Equal in every run (e.g. 29,876 of 29,876) |
 | Duplicates after 29,370 same-ID retries | 0 |
+| MongoDB stopped for 30s under load (after the fix) | 12,000 of 12,000 events stored, 0 rejections, 0 lost |
+| Same test, before the fix | 9,283 stored = everything accepted, but 16,381 rejections and 1,143 events lost by cameras |
 | Max sustained ingest rate | _TBD_ |
 | Memory at steady state | _TBD MB_ |
 
@@ -409,6 +419,7 @@ Each problem found, what changed, and the before/after numbers.
 |---|---|---|---|
 | 1 | Single registry lock: every `Touch` waited on one mutex, and adding cores made it slower (109 → 144 ns/op from 2 to 8 cores). | Split the registry into 256 shards by FNV hash, each with its own `RWMutex`. My first benchmark had a bug: every goroutine started at index 0, so all of them hit the same camera in the same shard at once. I fixed it with random start offsets (~30% faster sharded runs on the 2-core VM) before taking these numbers. | 8 cores, laptop: 144.2 → 35.7 ns/op (6.9M → 28.0M ops/s, about 4×). On the 2-core VM, sharding was slower (96.2 → 126.7 ns/op), so the shard count stays configurable. |
 | 2 | One MongoDB write per event: the batcher fell behind, workers blocked, the queue filled, and Vigil rejected most requests, including heartbeats that never touch the database. | Batch events: one `InsertMany` per 500 events or 200ms. | Same load, 2 workers, 50-slot queue: 52,654 → 0 rejections; 3,131 → 0 events lost after retries. |
+| 3 | Slow outage detection: in a chaos test (MongoDB stopped for 30s), each failed write waited the full 5s timeout and the breaker needed 5 failures, so detection took ~25s. The queue absorbs only ~8s at that load, so it filled and cameras got 429s. | Server selection timeout 2s and breaker threshold 3, so detection takes ~6s, inside what the queue can absorb. | Rejections 16,381 → 0; events lost by cameras 1,143 → 0; stored 9,283 of 10,426 → 12,000 of 12,000. |
 
 ---
 
@@ -494,7 +505,8 @@ A single Vigil instance is not a 10M-camera system. Here is what I would change,
 
 Being upfront about these:
 
-- **A failed MongoDB write loses its batch.** It is logged and counted, but not retried yet (Stage 3).
+- **The fallback buffer is in memory.** A crash during a MongoDB outage loses the buffered events, and an outage long enough to fill the buffer (50,000 events by default) drops the oldest ones. Both are counted, never silent.
+- **Recovery is noticed on the next trial write,** so Vigil keeps buffering for up to one cooldown (10s) after MongoDB comes back.
 - **A hard crash loses in-memory work:** jobs in the queue and events in the current batch (up to 500 events or 200ms). A graceful shutdown flushes everything, unless a step hits its 10s timeout.
 - **Heartbeats and events share one queue,** so a slow database also causes heartbeats to be rejected. Measured in the batch-size-1 load test.
 - **`failed` can overcount:** if a batch mixes duplicates with a real error, the whole batch is counted as failed, although MongoDB stored the good events.
@@ -519,7 +531,11 @@ Being upfront about these:
   - [x] Offline detection and the camera query API
   - [x] MongoDB: connection, indexes, batched idempotent writes
   - [x] Simulator retries with the same event ID; end-to-end load tests ([results](docs/benchmarks.md#end-to-end-with-mongodb-step-29))
-- [ ] Stage 3: retries, circuit breaker, fallback buffer for MongoDB failures
+- [ ] Stage 3: reliability
+  - [x] Retry failed writes with backoff and jitter
+  - [x] Circuit breaker and bounded fallback buffer
+  - [x] Chaos test: MongoDB stopped under load ([results](docs/benchmarks.md#mongodb-outage-step-34))
+  - [ ] Metrics with `expvar`
 - [ ] Stage 4: pprof, profiling and tuning, max throughput and memory measurements
 - [ ] _(Optional)_ Stage 5: Kafka producer in ingest, separate consumer service, idempotent writes, lag measurements
 - [ ] _(Optional)_ Stage 6: Dockerfile, Kubernetes manifests, probes, zero-loss rolling update test

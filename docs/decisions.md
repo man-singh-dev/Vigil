@@ -112,11 +112,33 @@ Decisions that are already implemented in the code. Each entry names the file wh
 **Alternatives considered:** dropping events when the buffer is full; an unbounded buffer.
 **Tradeoff:** a slow database also delays heartbeats, because they share the queue. In the batch-size-1 test, heartbeats were rejected too.
 
-## Batches that fail are counted, not retried (yet)
+## Retrying failed writes
 
-**Context:** a flush can fail if MongoDB is down or slow.
-**Decision:** the batch is logged (size and error, never the documents) and added to `Failed()`. Vigil logs `events stored` with `written` and `failed` at shutdown.
-**Tradeoff:** those events are lost. Stage 3 adds retries with backoff, a circuit breaker and a fallback buffer. Retrying is safe because of the unique index.
+**Context:** most MongoDB failures are short (a restart, a network blip, a slow moment).
+**Decision:** a write that fails with a retryable error (timeout, network, no server) is retried up to `VIGIL_FLUSH_RETRIES` times (3) with the same batch, waiting `backoff.Delay` between attempts: doubling from 100ms, capped at 2s, plus up to 50% jitter. Other errors are not retried (`internal/store/batcher.go`, `internal/store/mongo.go`, `internal/backoff`).
+**Alternatives considered:** no retry (a 1-second blip loses a whole batch); retrying every error (a bad batch fails the same way forever).
+**Tradeoff:** while retrying, the batcher isn't reading new events, so a long blip causes backpressure. Retrying a timed-out write is safe only because of the unique index: anything already saved comes back as a duplicate.
+
+## A circuit breaker around MongoDB writes
+
+**Context:** during a long outage, retries alone keep trying every batch, spending seconds per attempt and hammering a database that is trying to recover.
+**Decision:** a breaker (`internal/breaker`) is asked before every attempt. After `VIGIL_BREAKER_THRESHOLD` (3) retryable failures in a row it opens and refuses calls instantly; after `VIGIL_BREAKER_COOLDOWN` (10s) it lets exactly one trial write through. Only retryable errors count as failures: a bad batch means MongoDB answered.
+**Alternatives considered:** retries only; a separate ping loop to check health (a ping can succeed while writes fail; real writes are the honest test).
+**Tradeoff:** recovery is noticed only on the next trial, up to one cooldown late.
+
+## Buffer while MongoDB is down
+
+**Context:** while the breaker is open, the batcher still has events.
+**Decision:** they go into a bounded in-memory ring (`VIGIL_BUFFER_SIZE`, 50,000). When full, the oldest are overwritten and counted. The buffer drains one batch after each successful write, one batch per tick, and as much as possible at shutdown; what is left is counted as `unsaved`.
+**Alternatives considered:** drop the events (silent loss); hold and wait with 429s (cameras must keep the events themselves); an unbounded buffer (memory grows until Vigil crashes).
+**Tradeoff:** cameras keep getting 202 during an outage, but buffered events live only in memory: a crash loses them, and a very long outage drops the oldest.
+
+## Detect an outage faster than the queue can absorb
+
+**Context:** the first chaos test took ~25s to detect a stopped MongoDB: each attempt waited the full 5s timeout for server selection, and the threshold was 5. At ~1,200 requests/s, the 10,000-slot queue absorbs only ~8s, so cameras got 16,381 rejections and gave up on 1,143 events.
+**Decision:** server selection timeout 2s (`internal/store/mongo.go`) and breaker threshold 3, so detection takes ~6s.
+**Result:** the same test then stored 12,000 of 12,000 events with 0 rejections ([benchmarks.md](benchmarks.md#mongodb-outage-step-34)).
+**Tradeoff:** a MongoDB that is slow to select a server (over 2s) now counts as a failure, and 3 failures open the breaker sooner on a short hiccup; the buffer absorbs that.
 
 ## camsim retries events with the same bytes
 

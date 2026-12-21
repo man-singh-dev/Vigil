@@ -83,7 +83,7 @@ func NewBatcher(w eventWriter, cfg BatcherConfig) *Batcher {
 		panic(fmt.Sprintf("store: buffer size must be at least 1, got %d", cfg.BufferSize))
 	}
 	onChange := func(from, to breaker.State) {
-		slog.Warn("circuit breaker changed", "from", from, "to", to)
+		slog.Warn("circuit breaker changed", "from", from.String(), "to", to.String())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Batcher{

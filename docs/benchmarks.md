@@ -182,3 +182,52 @@ C1 was run twice with nearly the same result. The first run had 51,178 rejection
 - **Latency means "accepted", not "stored".** camsim measures until the `202`. Time spent waiting in the batch (up to 200ms) and writing to MongoDB is not included.
 - **p50 shows as `0s`.** Go's clock on Windows ticks about every 0.5ms, so requests faster than that measure as zero. Read `p50=0s` as "more than half of requests finished in under ~0.5ms". The other percentiles are also rounded to that tick.
 - **Not measured yet:** the throughput ceiling with default settings, memory at steady state, and behaviour while MongoDB is down (Stage 3).
+
+---
+
+## MongoDB outage (Step 3.4)
+
+**Question:** if MongoDB stops for 30 seconds under load, is anything lost, and do the cameras notice?
+
+**Setup:** the same laptop as above. Vigil with default settings (64 workers, queue 10,000, batches of 500 or 200ms, 3 flush retries, breaker cooldown 10s, buffer 50,000). `camsim -cameras 1000 -interval 1s -duration 60s -event-rate 0.2` (about 1,200 requests/s, default `-event-retries 5`). During the run: `docker stop vigil-mongo`, wait 30 seconds, `docker start vigil-mongo`. Each run writes to its own database.
+
+**Two runs:**
+- **Run 1:** as built in Step 3.4. A failed attempt waited for the full 5s flush timeout (the driver kept looking for a server), and the breaker opened after 5 failures in a row.
+- **Run 2:** after the fix: server selection timeout 2s and breaker threshold 3.
+
+### Results
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Time per failed attempt | 5s | 2s |
+| Breaker threshold | 5 | 3 |
+| Time to open the breaker (estimated) | ~25s | ~6s |
+| Requests | 70,422 | 71,992 |
+| Rejected (429) | **16,381 (23%)** | **0** |
+| Events generated | 10,426 | 12,000 |
+| Event retries by cameras | 7,162 | 0 |
+| Events the cameras gave up on | **1,143** | **0** |
+| Events that went through the buffer | 4,698 | not recorded |
+| `failed` / `dropped` / `unsaved` | 0 / 0 / 0 | not recorded |
+| **Documents in MongoDB** | **9,283** | **12,000** |
+| `events − events_lost` | 9,283 | 12,000 |
+| p99 latency | 0.84 ms | 0.80 ms |
+
+The detection times are estimates: run 1's from the retry count (one batch retried 3 times, the next batch's first attempt was the fifth failure, each about 5s); run 2's from the timeouts (3 × 2s). The exact moment of `docker stop` wasn't recorded.
+
+**Breaker log, run 2:** opened at 21:00:50; half-open trials at 21:01:00, 21:01:12, 21:01:25 and 21:01:37, each failing back to open exactly 2s later (the server selection timeout); the trial at 21:01:37 succeeded in 25ms and closed the breaker, and the buffer drained.
+
+### What I concluded
+
+- **Vigil lost nothing it accepted, in both runs.** The MongoDB count matched `events − events_lost` exactly. In run 1, 4,698 events went through the buffer and all of them were written after recovery.
+- **In run 1, the cameras paid for slow detection.** While the batcher waited ~25s to decide MongoDB was down, the queue filled. 10,000 slots at ~1,200 requests/s absorb only about 8 seconds, so after that Vigil returned 429s, and some cameras gave up after 5 retries.
+- **The fix made detection fit inside the queue.** At ~6s, the queue never filled: 0 rejections, 0 lost events, 12,000 of 12,000 stored. The cameras didn't notice the outage.
+- **The rule:** outage detection time must be shorter than queue size ÷ request rate, or backpressure reaches the clients before the breaker takes over.
+- **Recovery is noticed on the next trial,** so after MongoDB comes back, Vigil can keep buffering for up to one cooldown (10s).
+
+### Limits of this measurement
+
+- **The runs aren't identical.** In run 2, MongoDB was stopped later in the run and came back after camsim had finished. The improvement is explained by the timing change, but a strict comparison would stop MongoDB at the same moment in both runs.
+- **Run 2's final `events stored` line wasn't captured:** Ctrl+C on a PowerShell pipeline (`| Tee-Object`) stops the pipeline before Vigil logs it. Use `cmd /c "go run ./cmd/vigil > vigil.log 2>&1"` to capture everything.
+- **The buffer is in memory.** A crash during an outage loses what is buffered, and an outage long enough to fill 50,000 slots drops the oldest events (counted).
+- One machine, as in the tests above.
