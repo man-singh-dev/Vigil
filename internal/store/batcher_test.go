@@ -436,3 +436,32 @@ func TestBatcherNonRetryableError(t *testing.T) {
 		t.Errorf("breaker state = %v, want %v", got, breaker.Closed)
 	}
 }
+
+func TestAcceptingEvents(t *testing.T) {
+	tests := []struct {
+		name     string
+		open     bool
+		buffered int
+		want     bool
+	}{
+		{name: "breaker closed and buffer full", buffered: 20, want: true},
+		{name: "breaker open and buffer past the high water mark", open: true, buffered: 13, want: false},
+		{name: "breaker open and buffer mostly empty", open: true, buffered: 2, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig(4, time.Hour, 0)
+			cfg.BreakerThreshold, cfg.BreakerCooldown, cfg.BufferSize = 1, time.Hour, 20
+			b := NewBatcher(&fakeWriter{}, cfg)
+			if tt.open {
+				b.breaker.Failure()
+			}
+			b.buf.push(make([]eventDoc, tt.buffered))
+
+			if got := b.AcceptingEvents(); got != tt.want {
+				t.Errorf("AcceptingEvents = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

@@ -46,10 +46,11 @@ type Sim struct {
 	client *http.Client
 	target string
 
-	accepted  atomic.Int64
-	rejected  atomic.Int64
-	other     atomic.Int64
-	netErrors atomic.Int64
+	accepted    atomic.Int64
+	rejected    atomic.Int64
+	unavailable atomic.Int64
+	other       atomic.Int64
+	netErrors   atomic.Int64
 
 	// measureFrom is set by Run before the cameras start; requests that begin earlier are warmup
 	measureFrom time.Time
@@ -156,7 +157,7 @@ func (s *Sim) sendHeartbeat(hb model.Heartbeat, lat *[]time.Duration) time.Durat
 	return wait
 }
 
-// sendEvent retries 429s and network errors with the same bytes so vigil sees the same event_id and ts every time
+// sendEvent retries 429s, 503s and network errors with the same bytes so vigil sees the same event_id and ts every time
 func (s *Sim) sendEvent(ctx context.Context, ev model.Event, lat *[]time.Duration) {
 	s.events.Add(1)
 	body, err := json.Marshal(ev)
@@ -219,6 +220,11 @@ func (s *Sim) post(path string, body []byte, lat *[]time.Duration) (outcome, tim
 	case http.StatusTooManyRequests:
 		if measured {
 			s.rejected.Add(1)
+		}
+		return outcomeRejected, retryAfter(resp.Header.Get("Retry-After"))
+	case http.StatusServiceUnavailable:
+		if measured {
+			s.unavailable.Add(1)
 		}
 		return outcomeRejected, retryAfter(resp.Header.Get("Retry-After"))
 	default:

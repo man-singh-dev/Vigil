@@ -145,3 +145,10 @@ Decisions that are already implemented in the code. Each entry names the file wh
 **Context:** to test idempotency honestly, duplicates should come from real retries.
 **Decision:** camsim marshals each event once and resends the same bytes after a 429 or a network error, up to `-event-retries` times (default 5). It waits for `Retry-After` when the server sends one, and otherwise uses exponential backoff from 100ms, capped at 2s, plus up to 50% random jitter. Other statuses are not retried. Heartbeats are never retried: a newer one replaces them (`cmd/camsim/sim.go`).
 **Tradeoff:** a camera that is retrying skips heartbeat ticks. A real camera would retry in the background with a local outbox.
+
+## Reject events with 503 when storage is unavailable
+
+**Context:** during a long MongoDB outage the fallback buffer filled and Vigil kept answering `202`, then silently dropped the oldest buffered events. The camera thought they were stored.
+**Decision:** while the breaker is not closed and the buffer's free space is less than the batcher channel plus one batch (the events that can still be in flight), `POST /v1/events` answers `503` with `Retry-After: 10` and the event is not queued. Heartbeats are not checked: a lost heartbeat is replaced by the next one. The check is `Batcher.AcceptingEvents`, behind a small `EventGate` interface in the api package; it reads only the breaker state while MongoDB is healthy (`internal/store/batcher.go`, `internal/api/events.go`).
+**Alternatives considered:** keep accepting and drop the oldest (the old behavior: silent loss); `429` (means "busy, retry in a second", which is wrong for an outage that lasts minutes and would make clients hammer the server).
+**Tradeoff:** clients must keep events and resend them; a camera without a local outbox still loses them, but now it knows. Events already in flight when the gate closes can still reach the buffer, so the high-water mark leaves room for them; with a buffer smaller than two batches the gate rejects every event as soon as the breaker leaves closed.

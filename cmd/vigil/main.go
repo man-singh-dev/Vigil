@@ -97,7 +97,7 @@ func run() error {
 	pool := ingest.NewPool(cfg.Workers, cfg.QueueSize, processor{reg: reg, events: batcher})
 	pool.Start(context.Background())
 
-	h := api.NewHandler(pool, reg)
+	h := api.NewHandler(pool, reg, batcher)
 	publishMetrics(h, pool, reg, batcher)
 
 	debugSrv := newDebugServer(cfg.PprofAddr)

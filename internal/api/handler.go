@@ -10,24 +10,35 @@ import (
 
 const readyMaxQueuePct = 90
 
+// unavailableRetryAfter matches the default breaker cooldown so cameras resend after the next trial write
+const unavailableRetryAfter = "10"
+
 type Queue interface {
 	TrySubmit(ingest.Job) bool
 	Len() int
 	Cap() int
 }
 
+// EventGate reports whether events can be stored right now
+type EventGate interface {
+	AcceptingEvents() bool
+}
+
 type Handler struct {
 	now          func() time.Time
 	queue        Queue
 	cameras      Cameras
+	events       EventGate
 	shuttingDown atomic.Bool
 	accepted     atomic.Int64
 	rejected     atomic.Int64
 	invalid      atomic.Int64
+	unavailable  atomic.Int64
 }
 
-func NewHandler(q Queue, c Cameras) *Handler {
-	return &Handler{now: time.Now, queue: q, cameras: c}
+// NewHandler returns a Handler; a nil events gate always accepts events
+func NewHandler(q Queue, c Cameras, events EventGate) *Handler {
+	return &Handler{now: time.Now, queue: q, cameras: c, events: events}
 }
 
 func (h *Handler) SetNotReady() {
@@ -42,6 +53,9 @@ func (h *Handler) Rejected() int64 { return h.rejected.Load() }
 
 // Invalid returns how many requests were answered with 400 or 413
 func (h *Handler) Invalid() int64 { return h.invalid.Load() }
+
+// Unavailable returns how many events were answered with 503 because storage was unavailable
+func (h *Handler) Unavailable() int64 { return h.unavailable.Load() }
 
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()

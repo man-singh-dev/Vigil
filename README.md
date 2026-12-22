@@ -179,16 +179,16 @@ go run ./cmd/camsim -cameras 1000 -interval 5s -duration 60s -target http://127.
 | `-warmup` | `5s` | Requests in the first part of the run are sent but not counted in latencies, status counts or `req_per_sec`; must be less than `-duration` |
 | `-run-id` | 8 random hex characters | Part of every event ID (`<camera_id>-<run_id>-evt-<n>`, at most 32 characters); reuse it to resend the same events |
 
-Each camera starts at a random offset within one interval. After a `429`, it waits for the `Retry-After` delay. Rejected events (`429` or a network error) are resent with the **same bytes**; when the server gives no `Retry-After`, the wait is exponential backoff from 100ms, capped at 2s, plus random jitter. Heartbeats are never resent: the next one replaces them. All cameras share one HTTP client with at most `-conns` connections, so thousands of cameras don't open thousands of connections at once. When the run ends, camsim prints one summary line:
+Each camera starts at a random offset within one interval. After a `429` or `503`, it waits for the `Retry-After` delay. Rejected events (`429`, `503` or a network error) are resent with the **same bytes**; when the server gives no `Retry-After`, the wait is exponential backoff from 100ms, capped at 2s, plus random jitter. Heartbeats are never resent: the next one replaces them. All cameras share one HTTP client with at most `-conns` connections, so thousands of cameras don't open thousands of connections at once. When the run ends, camsim prints one summary line:
 
 ```
-INFO simulation finished took=... requests=... req_per_sec=... accepted=... rejected=... other=... net_errors=... events=... event_retries=... events_lost=... p50=... p90=... p99=... max=...
+INFO simulation finished took=... requests=... req_per_sec=... accepted=... rejected=... unavailable=... other=... net_errors=... events=... event_retries=... events_lost=... p50=... p90=... p99=... max=...
 ```
 
 - `took`: the measured time, the run minus `-warmup`. `requests` and `req_per_sec` cover only that time.
-- `accepted`: `202` responses. `rejected`: `429` responses. `other`: any other status. `net_errors`: requests with no response. All four leave out the warm-up.
+- `accepted`: `202` responses. `rejected`: `429` responses. `unavailable`: `503` responses. `other`: any other status. `net_errors`: requests with no response. All five leave out the warm-up.
 - `events`: events generated. `event_retries`: resends. `events_lost`: events given up on after the last retry. These three cover the **whole run**, warm-up included, so they can be checked against MongoDB.
-- Latency percentiles cover every measured request that got a response, timed until the `202`/`429`, not until the event is in MongoDB.
+- Latency percentiles cover every measured request that got a response, timed until the `202`/`429`/`503`, not until the event is in MongoDB.
 
 **Check that everything was stored exactly once:**
 
@@ -280,6 +280,7 @@ All responses are JSON. Successful POSTs return `{"status": "accepted"}`. Errors
 | `400 Bad Request` | Malformed JSON, unknown field or failed validation | `{"error":"..."}` |
 | `413 Request Entity Too Large` | Body over 1 MiB | `{"error":"request body must not exceed 1048576 bytes"}` |
 | `429 Too Many Requests` | Queue full | `{"error":"server busy, retry later"}` with header `Retry-After: 1` |
+| `503 Service Unavailable` | Events only: MongoDB unavailable and the fallback buffer nearly full; heartbeats are not affected | `{"error":"event storage unavailable, retry later"}` with header `Retry-After: 10` |
 
 ### `GET /v1/cameras/{id}`
 
@@ -360,7 +361,7 @@ Each implemented decision, with context, alternatives and tradeoffs, is written 
 | MongoDB write fails briefly | Retried up to 3 times with exponential backoff + jitter; safe because duplicates count as stored | Implemented |
 | MongoDB down | After 3 failed attempts in a row (2s each), the circuit breaker opens; batches go straight into a bounded buffer without calling MongoDB; every 10s one trial write tests it | Implemented |
 | MongoDB back | Trial write succeeds, breaker closes, buffer drains one batch per write and per tick | Implemented |
-| Outage longer than the buffer | Oldest buffered events dropped and counted in `dropped` | Implemented |
+| Outage longer than the buffer | Events are rejected with `503` and `Retry-After: 10` before the buffer fills, so clients keep them and resend; anything still dropped is counted in `dropped` | Implemented |
 | Bad batch (MongoDB answers with an error) | Counted in `failed` and logged; not retried, not buffered, doesn't open the breaker | Implemented |
 | Shutdown during an outage | Drains what it can in the time allowed; the rest is counted in `unsaved` | Implemented |
 

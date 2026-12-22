@@ -20,5 +20,11 @@ func (h *Handler) handleEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if h.events != nil && !h.events.AcceptingEvents() {
+		h.unavailable.Add(1)
+		w.Header().Set("Retry-After", unavailableRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "event storage unavailable, retry later")
+		return
+	}
 	h.enqueue(w, ingest.Job{Event: &ev, ReceivedAt: now})
 }

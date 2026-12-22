@@ -73,7 +73,7 @@ func run() error {
 	lat := s.Run(ctx, *cameras, *interval, *warmup, *eventRate)
 
 	measured := time.Since(start) - *warmup
-	total := s.accepted.Load() + s.rejected.Load() + s.other.Load() + s.netErrors.Load()
+	total := s.accepted.Load() + s.rejected.Load() + s.unavailable.Load() + s.other.Load() + s.netErrors.Load()
 	var perSec int
 	// a ctrl+c during the warmup leaves nothing measured
 	if measured > 0 {
@@ -86,6 +86,7 @@ func run() error {
 		"req_per_sec", perSec,
 		"accepted", s.accepted.Load(),
 		"rejected", s.rejected.Load(),
+		"unavailable", s.unavailable.Load(),
 		"other", s.other.Load(),
 		"net_errors", s.netErrors.Load(),
 		"events", s.events.Load(),

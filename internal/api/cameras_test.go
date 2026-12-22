@@ -21,7 +21,7 @@ func newCamerasHandler(t *testing.T) (*Handler, time.Time) {
 	reg.Touch("cam-a", fixedNow.Add(-5*time.Second))
 	reg.Touch("cam-c", fixedNow.Add(-time.Hour))
 
-	h := NewHandler(&fakeQueue{}, reg)
+	h := NewHandler(&fakeQueue{}, reg, nil)
 	h.now = func() time.Time { return fixedNow }
 	return h, fixedNow
 }
@@ -128,7 +128,7 @@ func TestListCameras(t *testing.T) {
 }
 
 func TestListCamerasEmpty(t *testing.T) {
-	h := NewHandler(&fakeQueue{}, registry.New(4, 30*time.Second))
+	h := NewHandler(&fakeQueue{}, registry.New(4, 30*time.Second), nil)
 
 	rec := httptest.NewRecorder()
 	h.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/cameras", nil))

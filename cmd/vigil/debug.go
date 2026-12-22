@@ -54,20 +54,21 @@ func serveDebug(srv *http.Server) {
 func publishMetrics(h *api.Handler, pool *ingest.Pool, reg *registry.Registry, batcher *store.Batcher) {
 	expvar.Publish("vigil", expvar.Func(func() any {
 		return map[string]any{
-			"requests_accepted": h.Accepted(),
-			"requests_rejected": h.Rejected(),
-			"requests_invalid":  h.Invalid(),
-			"queue_len":         pool.Len(),
-			"queue_cap":         pool.Cap(),
-			"worker_panics":     pool.Panics(),
-			"cameras":           reg.Len(),
-			"events_written":    batcher.Written(),
-			"events_failed":     batcher.Failed(),
-			"events_retries":    batcher.Retries(),
-			"events_buffered":   batcher.Buffered(),
-			"events_dropped":    batcher.Dropped(),
-			"buffer_len":        batcher.BufferLen(),
-			"breaker_state":     batcher.BreakerState(),
+			"requests_accepted":    h.Accepted(),
+			"requests_rejected":    h.Rejected(),
+			"requests_invalid":     h.Invalid(),
+			"requests_unavailable": h.Unavailable(),
+			"queue_len":            pool.Len(),
+			"queue_cap":            pool.Cap(),
+			"worker_panics":        pool.Panics(),
+			"cameras":              reg.Len(),
+			"events_written":       batcher.Written(),
+			"events_failed":        batcher.Failed(),
+			"events_retries":       batcher.Retries(),
+			"events_buffered":      batcher.Buffered(),
+			"events_dropped":       batcher.Dropped(),
+			"buffer_len":           batcher.BufferLen(),
+			"breaker_state":        batcher.BreakerState(),
 		}
 	}))
 }

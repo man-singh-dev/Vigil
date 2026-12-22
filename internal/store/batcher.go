@@ -46,6 +46,7 @@ type Batcher struct {
 	isRetryable func(error) bool
 	breaker     *breaker.Breaker
 	buf         *buffer
+	maxBuffered int
 	docs        chan eventDoc
 	done        chan struct{}
 	written     atomic.Int64
@@ -96,6 +97,8 @@ func NewBatcher(w eventWriter, cfg BatcherConfig) *Batcher {
 		isRetryable: IsRetryable,
 		breaker:     breaker.New(cfg.BreakerThreshold, cfg.BreakerCooldown, time.Now, onChange),
 		buf:         newBuffer(cfg.BufferSize),
+		// events already in the channel or in the current batch still reach the buffer after the gate closes
+		maxBuffered: cfg.BufferSize - cfg.Size - cfg.Size,
 		docs:        make(chan eventDoc, cfg.Size),
 		done:        make(chan struct{}),
 		ctx:         ctx,
@@ -272,6 +275,11 @@ func (b *Batcher) BufferLen() int { return b.buf.len() }
 
 // BreakerState returns the name of the circuit breaker's current state
 func (b *Batcher) BreakerState() string { return b.breaker.State().String() }
+
+// AcceptingEvents reports whether a new event would still fit in the buffer if MongoDB stays down
+func (b *Batcher) AcceptingEvents() bool {
+	return b.breaker.State() == breaker.Closed || b.buf.len() <= b.maxBuffered
+}
 
 // Unsaved returns how many events were still in the buffer when the Batcher stopped; it is 0 until then
 func (b *Batcher) Unsaved() int64 { return b.unsaved.Load() }

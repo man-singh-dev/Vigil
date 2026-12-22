@@ -170,6 +170,7 @@ func TestSendEventRetries(t *testing.T) {
 		wantRequests int
 		wantRetries  int64
 		wantLost     int64
+		wantUnavail  int64
 	}{
 		{
 			name:         "accepted after two 429s",
@@ -178,6 +179,15 @@ func TestSendEventRetries(t *testing.T) {
 			wantRequests: 3,
 			wantRetries:  2,
 			wantLost:     0,
+		},
+		{
+			name:         "503 is retried like 429",
+			statuses:     []int{http.StatusServiceUnavailable, http.StatusAccepted},
+			maxRetries:   5,
+			wantRequests: 2,
+			wantRetries:  1,
+			wantLost:     0,
+			wantUnavail:  1,
 		},
 		{
 			name:         "always 429 runs out of retries",
@@ -243,6 +253,9 @@ func TestSendEventRetries(t *testing.T) {
 			}
 			if got := s.eventsLost.Load(); got != tt.wantLost {
 				t.Errorf("eventsLost = %d, want %d", got, tt.wantLost)
+			}
+			if got := s.unavailable.Load(); got != tt.wantUnavail {
+				t.Errorf("unavailable = %d, want %d", got, tt.wantUnavail)
 			}
 		})
 	}
