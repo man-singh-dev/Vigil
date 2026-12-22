@@ -415,7 +415,7 @@ Only measured rows are filled in. Hardware, methodology and raw output are in [d
 | Duplicates after 29,370 same-ID retries | 0 |
 | MongoDB stopped for 30s under load (after the fix) | 12,000 of 12,000 events stored, 0 rejections, 0 lost |
 | Same test, before the fix | 9,283 stored = everything accepted, but 16,381 rejections and 1,143 events lost by cameras |
-| Max sustained ingest rate | _TBD_ |
+| Max sustained ingest rate | At least ~21,000 requests/s with 0 rejections and p99 53 ms (2,000 cameras); 37,500 at 89% of target. Limited by the laptop's CPU, shared with the load generator, not by Vigil |
 | Memory at steady state | _TBD MB_ |
 
 ### Bottleneck log
@@ -427,6 +427,7 @@ Each problem found, what changed, and the before/after numbers.
 | 1 | Single registry lock: every `Touch` waited on one mutex, and adding cores made it slower (109 → 144 ns/op from 2 to 8 cores). | Split the registry into 256 shards by FNV hash, each with its own `RWMutex`. My first benchmark had a bug: every goroutine started at index 0, so all of them hit the same camera in the same shard at once. I fixed it with random start offsets (~30% faster sharded runs on the 2-core VM) before taking these numbers. | 8 cores, laptop: 144.2 → 35.7 ns/op (6.9M → 28.0M ops/s, about 4×). On the 2-core VM, sharding was slower (96.2 → 126.7 ns/op), so the shard count stays configurable. |
 | 2 | One MongoDB write per event: the batcher fell behind, workers blocked, the queue filled, and Vigil rejected most requests, including heartbeats that never touch the database. | Batch events: one `InsertMany` per 500 events or 200ms. | Same load, 2 workers, 50-slot queue: 52,654 → 0 rejections; 3,131 → 0 events lost after retries. |
 | 3 | Slow outage detection: in a chaos test (MongoDB stopped for 30s), each failed write waited the full 5s timeout and the breaker needed 5 failures, so detection took ~25s. The queue absorbs only ~8s at that load, so it filled and cameras got 429s. | Server selection timeout 2s and breaker threshold 3, so detection takes ~6s, inside what the queue can absorb. | Rejections 16,381 → 0; events lost by cameras 1,143 → 0; stored 9,283 of 10,426 → 12,000 of 12,000. |
+| 4 | The load generator, not Vigil: at 1,000 cameras camsim used ~50% CPU and reached 74% of its target while Vigil was 11% busy with an empty queue; at 2,000 it crashed with Go's 10,000-thread limit. | camsim: `127.0.0.1` instead of `localhost` (no per-connection name lookup), a shared pool of 256 keep-alive connections, per-camera latency slices with no lock, a warm-up period, and run IDs. | 2,000 cameras: crashed → 20,967 req/s (99.8% of target), 0 errors, p99 53 ms. |
 
 ---
 
@@ -522,6 +523,7 @@ Being upfront about these:
 - The 90% readiness threshold and the default pool and queue sizes have not been tuned against load.
 - The registry's `List` and `Len` lock one shard at a time, so they don't return a single consistent snapshot.
 - The load tests ran Vigil, MongoDB and the simulator on one laptop, so they show relative results, not production capacity.
+- **The maximum ingest rate is a lower bound.** Above ~21,000 requests/s, Vigil and the load generator compete for the same CPU; the true maximum needs the load generator on another machine.
 - Single node only. No clustering or leader election. (Stage 6 runs it on Kubernetes, but state is still per-pod and not coordinated.)
 - No authentication or TLS.
 - Not tested against real camera hardware or real video traffic.

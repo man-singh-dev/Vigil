@@ -267,3 +267,44 @@ go test "-run=^$" "-bench=." -benchmem -count=5 ./internal/api ./internal/ingest
 - **The HTTP benchmarks include test overhead:** creating the request and the recorder happens inside the loop, so part of the time and the allocations belong to the test. A memory profile (Step 4.4) will show the split. Nothing is optimized until a profile shows it matters.
 - **Don't compare single-goroutine and parallel numbers directly.** Heartbeat and Event run on one goroutine; TrySubmit and Touch run on 16, and their ns/op is elapsed time divided by the calls from all threads.
 - **A bigger queue would not remove the rejections** in a long run: if producers are faster than consumers, any queue eventually fills. A queue absorbs bursts; it doesn't change the steady-state rate.
+
+---
+
+## Maximum sustained ingest rate (Step 4.2)
+
+**Question:** what is the highest load Vigil handles with no rejections and a small p99?
+
+**Setup:** the laptop from Machine A, on the charger. Vigil with default settings (64 workers, queue 10,000, batches of 500 or 200ms), a fresh process and its own database per level. `camsim -interval 100ms -duration 35s -warmup 5s -event-rate 0.05`, so the target is cameras × 10 × 1.05 requests/s. CPU is measured as % of all 16 logical processors over the measured 30s.
+
+### First attempt: the load generator was the bottleneck
+
+At 1,000 cameras (target ~10,500 req/s), camsim reached only 7,386 req/s, with 690 network errors and a p99 of 527 ms, while Vigil's queue stayed at 0, it rejected nothing and used 11% CPU. At 2,000 cameras camsim crashed with `program exceeds 10000-thread limit`. Causes in camsim:
+- resolving `localhost` on every new connection blocked an OS thread on Windows;
+- one connection per camera, all opened at startup, overflowed connection setup (retries about 3s later explain the 4.8s maximum);
+- every latency was recorded into one slice behind one mutex.
+
+Fixes: target `127.0.0.1`, a shared pool of keep-alive connections (`-conns`, default 256, with `MaxConnsPerHost`), per-camera latency slices merged after `wg.Wait()`, a warm-up period, and run IDs in event IDs so each run's documents can be counted.
+
+### Second attempt
+
+| Cameras | Conns | Target req/s | Achieved | % of target | Rejected | Net errors | p50 | p90 | p99 | Max | Peak queue | CPU Vigil | CPU camsim | CPU VM | Machine avg / peak |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2,000 | 256 | 21,000 | **20,967** | **99.8%** | 0 | 0 | 0.54 ms | 2.8 ms | 53 ms | 201 ms | 0 | 24.3% | 30.3% | 0.8% | 68% / 91% |
+| 4,000 | 256 | 42,000 | 37,515 | 89.3% | 0 | 0 | 100 ms | 128 ms | 179 ms | 282 ms | 0 | 34.6% | 40.0% | 1.4% | 83% / 100% |
+| 4,000 | 1,024 | 42,000 | 34,369 | 81.8% | 0 | 123 | 110 ms | 146 ms | 187 ms | 336 ms | 0 | 33.8% | 43.4% | 1.0% | 90% / 100% |
+
+Events stored: 34,873 of 34,873 and 61,880 of 61,880, and 58,152 of 58,152 in the third run, where `events_written` was 12 higher because camsim resent a few requests that Vigil had accepted but answered too late; MongoDB stored each event once. The breaker stayed closed throughout.
+
+### What I concluded
+
+- **Vigil sustained at least ~21,000 requests/s cleanly** (99.8% of target, 0 rejections, empty queue, p99 53 ms under a 100 ms bar, one camera tick), and 37,500 requests/s at 89% of target.
+- **At 4,000 cameras the whole CPU ran out,** not Vigil: Vigil's queue stayed at 0 and it rejected nothing, while camsim (~40%) and Vigil (~35%) competed for the same 16 threads and the machine peaked at 100%. The median of ~100 ms is one camera interval: cameras fell a tick behind waiting for CPU.
+- **More connections made it worse** (34,369 req/s, 123 errors with 1,024), so the connection pool wasn't the limit.
+- **MongoDB was nearly idle** (1–1.4% CPU).
+- **So this is a lower bound, limited by the shared machine, not Vigil's maximum.** Finding the true maximum needs camsim on another machine.
+- **Vigil spends about 186 µs of CPU per request** (24.3% of 16 threads ≈ 3.9 cores for 20,967 req/s), much more than the 8 µs handler benchmark. The rest is likely the HTTP server, loopback TCP and garbage collection; a CPU profile at this load (Step 4.3) will show the split.
+
+### Limits
+
+- Vigil and camsim share one machine, so the numbers are lower bounds.
+- `events_written` counts a duplicate as written, so it can exceed the stored count after client retries.
