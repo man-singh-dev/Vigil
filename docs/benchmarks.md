@@ -274,11 +274,11 @@ go test "-run=^$" "-bench=." -benchmem -count=5 ./internal/api ./internal/ingest
 
 **Question:** what is the highest load Vigil handles with no rejections and a small p99?
 
-**Setup:** the laptop from Machine A, on the charger. Vigil with default settings (64 workers, queue 10,000, batches of 500 or 200ms), a fresh process and its own database per level. `camsim -interval 100ms -duration 35s -warmup 5s -event-rate 0.05`, so the target is cameras × 10 × 1.05 requests/s. CPU is measured as % of all 16 logical processors over the measured 30s.
+**Setup (second attempt):** the laptop from Machine A, on the charger. Vigil with default settings (64 workers, queue 10,000, batches of 500 or 200ms), a fresh process and its own database per level. `camsim -interval 100ms -duration 35s -warmup 5s -event-rate 0.05`, so the target is cameras × 10 × 1.05 requests/s. CPU is measured as % of all 16 logical processors over the measured 30s.
 
 ### First attempt: the load generator was the bottleneck
 
-At 1,000 cameras (target ~10,500 req/s), camsim reached only 7,386 req/s, with 690 network errors and a p99 of 527 ms, while Vigil's queue stayed at 0, it rejected nothing and used 11% CPU. At 2,000 cameras camsim crashed with `program exceeds 10000-thread limit`. Causes in camsim:
+With the old camsim (`-duration 30s`, no warm-up, one database for all levels) and the laptop on battery: at 1,000 cameras (target ~10,500 req/s), camsim reached only 7,386 req/s, with 690 network errors and a p99 of 527 ms, while Vigil's queue stayed at 0, it rejected nothing and used 11% CPU. At 2,000 cameras camsim crashed with `program exceeds 10000-thread limit`. Likely causes in camsim, not tested one by one (the crash showed goroutines blocked closing connections, and 278 connections were in `CLOSE_WAIT`):
 - resolving `localhost` on every new connection blocked an OS thread on Windows;
 - one connection per camera, all opened at startup, overflowed connection setup (retries about 3s later explain the 4.8s maximum);
 - every latency was recorded into one slice behind one mutex.
