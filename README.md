@@ -416,6 +416,8 @@ Only measured rows are filled in. Hardware, methodology and raw output are in [d
 | MongoDB stopped for 30s under load (after the fix) | 12,000 of 12,000 events stored, 0 rejections, 0 lost |
 | Same test, before the fix | 9,283 stored = everything accepted, but 16,381 rejections and 1,143 events lost by cameras |
 | Max sustained ingest rate | At least ~21,000 requests/s with 0 rejections and p99 53 ms (2,000 cameras); 37,500 at 89% of target. Limited by the laptop's CPU, shared with the load generator, not by Vigil |
+| CPU profile at ~21,000 req/s | Vigil's own code 0.5% of the CPU (~0.5 µs per request); the rest is network system calls, Go's scheduler and Windows kernel time (more than half, invisible to the profiler) |
+| 16 vs 64 workers | 7.9% less CPU per request with 16, but within the 10% run-to-run noise; default kept at 64 |
 | Memory at steady state | _TBD MB_ |
 
 ### Bottleneck log
@@ -524,6 +526,7 @@ Being upfront about these:
 - The registry's `List` and `Len` lock one shard at a time, so they don't return a single consistent snapshot.
 - The load tests ran Vigil, MongoDB and the simulator on one laptop, so they show relative results, not production capacity.
 - **The maximum ingest rate is a lower bound.** Above ~21,000 requests/s, Vigil and the load generator compete for the same CPU; the true maximum needs the load generator on another machine.
+- **Profiles were taken on Windows,** where the profiler sees only user time and more than half of Vigil's CPU is in the kernel's network stack. A Linux profile would be a fairer basis for tuning.
 - Single node only. No clustering or leader election. (Stage 6 runs it on Kubernetes, but state is still per-pod and not coordinated.)
 - No authentication or TLS.
 - Not tested against real camera hardware or real video traffic.

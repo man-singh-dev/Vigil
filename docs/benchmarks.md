@@ -302,9 +302,64 @@ Events stored: 34,873 of 34,873 and 61,880 of 61,880, and 58,152 of 58,152 in th
 - **More connections made it worse** (34,369 req/s, 123 errors with 1,024), so the connection pool wasn't the limit.
 - **MongoDB was nearly idle** (1–1.4% CPU).
 - **So this is a lower bound, limited by the shared machine, not Vigil's maximum.** Finding the true maximum needs camsim on another machine.
-- **Vigil spends about 186 µs of CPU per request** (24.3% of 16 threads ≈ 3.9 cores for 20,967 req/s), much more than the 8 µs handler benchmark. The rest is likely the HTTP server, loopback TCP and garbage collection; a CPU profile at this load (Step 4.3) will show the split.
+- **Vigil spends about 185 µs of CPU per request** (24.3% of 16 threads ≈ 3.9 cores for 20,967 req/s), much more than the 8 µs handler benchmark. The rest is likely the HTTP server, loopback TCP and garbage collection; a CPU profile at this load (Step 4.3) will show the split.
 
 ### Limits
 
 - Vigil and camsim share one machine, so the numbers are lower bounds.
 - `events_written` counts a duplicate as written, so it can exceed the stored count after client retries.
+
+---
+
+## CPU profile under load (Step 4.3)
+
+**Question:** Vigil spends about 185 µs of CPU per request, but the handler benchmark costs 8 µs. Where does the rest go?
+
+**Setup:** the laptop from Machine A, on the charger. `camsim -cameras 2000 -interval 100ms -duration 60s -warmup 5s -event-rate 0.05` (~21,000 req/s, 0 rejected). 10s in, a 30s CPU profile from `/debug/pprof/profile`. Vigil's CPU was also read from Windows, split into user and kernel time.
+
+### Where the CPU goes
+
+The profile saw 53.15s of CPU (1.77 cores); Windows measured 133.3s for the same 30s. Each function's flat time was assigned to one category by package name:
+
+| Category | Share of the profile | Per request |
+|---|---|---|
+| Scheduler and other runtime | 43.6% | ~37 µs |
+| Network and system calls | 33.6% | ~28 µs |
+| Garbage collection and allocation | 7.6% | ~6 µs |
+| Other standard library | 5.9% | ~5 µs |
+| HTTP server | 4.7% | ~4 µs |
+| JSON | 4.0% | ~3 µs |
+| **Vigil's own code** | **0.5%** | **~0.5 µs** |
+| MongoDB driver | 0.1% | — |
+| Logging | 0% | — |
+| *Not in the profile (kernel time)* | — | *~126 µs* |
+
+### What I concluded
+
+- **Vigil's own code is 0.5% of the CPU,** about half a microsecond per request. Making it free would save less than 1%, so nothing in it is worth optimizing.
+- **The top hot spots are not in Vigil:**
+  1. **One `WSASend` system call per response** (24% inclusive), from `finishRequest → bufio.Flush`.
+  2. **Go's scheduler** (`findRunnable` 27%, runtime lock waits 20%): each request wakes the connection's goroutine and then a worker through the queue, often on different threads, while idle threads look for work to steal.
+  3. **The handler path** (10% inclusive), mostly `encoding/json` and allocation.
+- **Most of Vigil's CPU is invisible to the profiler on Windows.** A second run split the CPU: 53.7s user and 67.5s kernel time, and the profile total (52.4s) matched the user time. So more than half of the cost is in the Windows kernel's network stack, which the Windows profiler doesn't see.
+- **The levers are the protocol, not the code:** fewer, larger requests (several heartbeats per request) or gRPC streaming would cut system calls per heartbeat. Not done yet.
+
+### Experiment: 16 workers instead of 64 (Step 4.3b)
+
+Same procedure, only `VIGIL_WORKERS` changed:
+
+| | A: 64 workers (default) | B: 16 workers |
+|---|---|---|
+| Achieved req/s | 20,978 | 20,982 |
+| Rejected / peak queue | 0 / 0 | 0 / 0 |
+| p99 / max | 5.88 ms / 71 ms | 3.45 ms / 52 ms |
+| Vigil CPU (Windows) | 4.03 cores, 190.9 µs/request | 3.71 cores, 175.9 µs/request (−7.9%) |
+| User / kernel time | 53.7 s / 67.5 s | 47.8 s / 63.9 s |
+| Scheduler share of the profile | 42.3% | 41.0% |
+
+**Result: the default stays at 64.** B was 7.9% cheaper, but an identical run of A's settings in Step 4.3 measured 209.8 µs/request against A's 190.9, a 10% difference with nothing changed. And the saving was spread across the whole profile (network writes and JSON too, which don't depend on the worker count), not concentrated in the scheduler. That looks like run-to-run variation. Settling it would need alternating runs (A, B, A, B, A, B) without the profiler, ideally on Linux, where the kernel part behaves differently.
+
+### Limits
+
+- On Windows the profiler sees only user time, so absolute numbers in the profile are too low; the shares are what to trust.
+- One machine, shared with the load generator; profiling adds a few percent of overhead.
