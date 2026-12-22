@@ -9,3 +9,4 @@ docs/QUESTION_BANK.md
 docs/CODE_WALKTHROUGH.md
 docs/question-bank.md
 *.log
+*.pprof
