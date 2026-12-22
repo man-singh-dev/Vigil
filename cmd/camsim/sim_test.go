@@ -65,18 +65,18 @@ func TestSimRun(t *testing.T) {
 	defer srv.Close()
 
 	const cameras = 5
-	s := NewSim(srv.URL, cameras, 0)
+	s := NewSim(srv.URL, cameras, 0, "run1")
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
-	done := make(chan struct{})
+	done := make(chan []time.Duration, 1)
 	go func() {
-		s.Run(ctx, cameras, 20*time.Millisecond, 0.5)
-		close(done)
+		done <- s.Run(ctx, cameras, 20*time.Millisecond, 0, 0.5)
 	}()
 
+	var lat []time.Duration
 	select {
-	case <-done:
+	case lat = <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after the context ended")
 	}
@@ -106,6 +106,12 @@ func TestSimRun(t *testing.T) {
 	if got := s.netErrors.Load(); got != 0 {
 		t.Errorf("netErrors = %d, want 0", got)
 	}
+	if got, want := int64(len(lat)), heartbeats.Load()+events.Load(); got != want {
+		t.Errorf("Run returned %d latencies, server saw %d requests", got, want)
+	}
+	if !slices.IsSorted(lat) {
+		t.Error("latencies are not sorted")
+	}
 }
 
 func TestRetryAfter(t *testing.T) {
@@ -117,11 +123,11 @@ func TestRetryAfter(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := NewSim(srv.URL, 1, 0)
+	s := NewSim(srv.URL, 1, 0, "run1")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
-	s.Run(ctx, 1, 10*time.Millisecond, 0)
+	s.Run(ctx, 1, 10*time.Millisecond, 0, 0)
 
 	if got := requests.Load(); got != 1 {
 		t.Errorf("server got %d requests, want 1 (camera must wait Retry-After)", got)
@@ -205,12 +211,13 @@ func TestSendEventRetries(t *testing.T) {
 			srv := httptest.NewServer(f)
 			defer srv.Close()
 
-			s := NewSim(srv.URL, 1, tt.maxRetries)
+			s := NewSim(srv.URL, 1, tt.maxRetries, "run1")
 			s.retryBase = time.Millisecond
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 
-			s.sendEvent(ctx, ev)
+			var lat []time.Duration
+			s.sendEvent(ctx, ev, &lat)
 
 			bodies := f.requests()
 			if len(bodies) != tt.wantRequests {
@@ -246,15 +253,16 @@ func TestSendEventStopsOnCancel(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
-	s := NewSim(srv.URL, 1, 5)
+	s := NewSim(srv.URL, 1, 5, "run1")
 	s.retryBase = 10 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
 	done := make(chan time.Duration, 1)
 	go func() {
+		var lat []time.Duration
 		start := time.Now()
-		s.sendEvent(ctx, model.Event{EventID: "evt-1", CameraID: "cam-1", Type: "tamper", TS: time.Now()})
+		s.sendEvent(ctx, model.Event{EventID: "evt-1", CameraID: "cam-1", Type: "tamper", TS: time.Now()}, &lat)
 		done <- time.Since(start)
 	}()
 
@@ -282,8 +290,9 @@ func TestSendHeartbeatNoRetry(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
-	s := NewSim(srv.URL, 1, 5)
-	s.sendHeartbeat(model.Heartbeat{CameraID: "cam-1", TS: time.Now()})
+	s := NewSim(srv.URL, 1, 5, "run1")
+	var lat []time.Duration
+	s.sendHeartbeat(model.Heartbeat{CameraID: "cam-1", TS: time.Now()}, &lat)
 
 	if got := len(f.requests()); got != 1 {
 		t.Errorf("server got %d requests, want 1", got)
@@ -293,5 +302,35 @@ func TestSendHeartbeatNoRetry(t *testing.T) {
 	}
 	if got := s.eventRetries.Load(); got != 0 {
 		t.Errorf("eventRetries = %d, want 0", got)
+	}
+}
+
+func TestEventIDsContainRunID(t *testing.T) {
+	f := &fakeVigil{statuses: []int{http.StatusAccepted}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	s := NewSim(srv.URL, 1, 0, "ab12cd34")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	s.Run(ctx, 1, 10*time.Millisecond, 0, 1)
+
+	var ids []string
+	for _, b := range f.requests() {
+		var ev model.Event
+		if err := json.Unmarshal(b, &ev); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if ev.EventID != "" {
+			ids = append(ids, ev.EventID)
+		}
+	}
+	if len(ids) == 0 {
+		t.Fatal("no events sent")
+	}
+	for i, id := range ids {
+		if want := fmt.Sprintf("cam-000001-ab12cd34-evt-%d", i+1); id != want {
+			t.Errorf("event %d ID = %q, want %q", i+1, id, want)
+		}
 	}
 }

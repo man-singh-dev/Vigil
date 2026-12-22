@@ -164,27 +164,31 @@ The server logs JSON to stdout: startup settings, `camera offline` / `camera bac
 
 ```bash
 # 1,000 cameras, one heartbeat every 5s, for 60s
-go run ./cmd/camsim -cameras 1000 -interval 5s -duration 60s -target http://localhost:8080
+go run ./cmd/camsim -cameras 1000 -interval 5s -duration 60s -target http://127.0.0.1:8080
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `-cameras` | `100` | Number of simulated cameras (one goroutine each) |
 | `-interval` | `5s` | Time between heartbeats per camera |
-| `-target` | `http://localhost:8080` | Vigil base URL |
+| `-target` | `http://127.0.0.1:8080` | Vigil base URL (an IP, so Windows doesn't look up `localhost` for every new connection) |
 | `-duration` | `30s` | How long to run (Ctrl+C also stops it) |
 | `-event-rate` | `0.05` | Chance that a tick also sends a `motion_detected` event (0 to 1) |
 | `-event-retries` | `5` | How many times to resend a rejected event, with the same ID and timestamp (0 never retries) |
+| `-conns` | `256` | Connections shared by all cameras; a request waits for a free one, and that wait counts in its latency |
+| `-warmup` | `5s` | Requests in the first part of the run are sent but not counted in latencies, status counts or `req_per_sec`; must be less than `-duration` |
+| `-run-id` | 8 random hex characters | Part of every event ID (`<camera_id>-<run_id>-evt-<n>`, at most 32 characters); reuse it to resend the same events |
 
-Each camera starts at a random offset within one interval. After a `429`, it waits for the `Retry-After` delay. Rejected events (`429` or a network error) are resent with the **same bytes**; when the server gives no `Retry-After`, the wait is exponential backoff from 100ms, capped at 2s, plus random jitter. Heartbeats are never resent: the next one replaces them. When the run ends, camsim prints one summary line:
+Each camera starts at a random offset within one interval. After a `429`, it waits for the `Retry-After` delay. Rejected events (`429` or a network error) are resent with the **same bytes**; when the server gives no `Retry-After`, the wait is exponential backoff from 100ms, capped at 2s, plus random jitter. Heartbeats are never resent: the next one replaces them. All cameras share one HTTP client with at most `-conns` connections, so thousands of cameras don't open thousands of connections at once. When the run ends, camsim prints one summary line:
 
 ```
 INFO simulation finished took=... requests=... req_per_sec=... accepted=... rejected=... other=... net_errors=... events=... event_retries=... events_lost=... p50=... p90=... p99=... max=...
 ```
 
-- `accepted`: `202` responses. `rejected`: `429` responses. `other`: any other status. `net_errors`: requests with no response.
-- `events`: events generated. `event_retries`: resends. `events_lost`: events given up on after the last retry.
-- Latency percentiles cover every request that got a response, measured until the `202`/`429`, not until the event is in MongoDB.
+- `took`: the measured time, the run minus `-warmup`. `requests` and `req_per_sec` cover only that time.
+- `accepted`: `202` responses. `rejected`: `429` responses. `other`: any other status. `net_errors`: requests with no response. All four leave out the warm-up.
+- `events`: events generated. `event_retries`: resends. `events_lost`: events given up on after the last retry. These three cover the **whole run**, warm-up included, so they can be checked against MongoDB.
+- Latency percentiles cover every measured request that got a response, timed until the `202`/`429`, not until the event is in MongoDB.
 
 **Check that everything was stored exactly once:**
 
@@ -192,7 +196,9 @@ INFO simulation finished took=... requests=... req_per_sec=... accepted=... reje
 docker exec vigil-mongo mongosh vigil --quiet --eval "db.events.countDocuments()"
 ```
 
-On a fresh database, this should equal `events − events_lost`.
+On a fresh database, this should equal `events − events_lost`. Each run picks a new `-run-id`, so on a database that already has events, the count should grow by `events − events_lost`.
+
+**See idempotency:** run camsim twice with the same `-run-id` (for example `-run-id demo1`). The second run resends the same event IDs, so the count grows only by events the first run didn't reach.
 
 ### Windows PowerShell notes
 

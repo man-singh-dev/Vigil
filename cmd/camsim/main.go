@@ -5,11 +5,15 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 )
+
+// maxRunIDLen keeps event IDs within vigil's 64 character limit
+const maxRunIDLen = 32
 
 func main() {
 	if err := run(); err != nil {
@@ -21,10 +25,13 @@ func main() {
 func run() error {
 	cameras := flag.Int("cameras", 100, "number of simulated cameras")
 	interval := flag.Duration("interval", 5*time.Second, "time between heartbeats per camera")
-	target := flag.String("target", "http://localhost:8080", "Vigil base URL")
+	target := flag.String("target", "http://127.0.0.1:8080", "Vigil base URL")
 	duration := flag.Duration("duration", 30*time.Second, "how long to run")
 	eventRate := flag.Float64("event-rate", 0.05, "chance that a tick also sends an event (0 to 1)")
 	eventRetries := flag.Int("event-retries", 5, "retries for a rejected event, resending the same event (0 never retries)")
+	conns := flag.Int("conns", 256, "connections shared by all cameras")
+	warmup := flag.Duration("warmup", 5*time.Second, "time at the start whose requests are sent but not measured")
+	runID := flag.String("run-id", fmt.Sprintf("%08x", rand.Uint32()), "part of every event ID; reuse it to resend the same events")
 	flag.Parse()
 
 	switch {
@@ -38,6 +45,12 @@ func run() error {
 		return fmt.Errorf("-event-rate must be between 0 and 1, got %g", *eventRate)
 	case *eventRetries < 0:
 		return fmt.Errorf("-event-retries must be 0 or more, got %d", *eventRetries)
+	case *conns < 1:
+		return fmt.Errorf("-conns must be at least 1, got %d", *conns)
+	case *warmup < 0 || *warmup >= *duration:
+		return fmt.Errorf("-warmup must be 0 or more and less than -duration %s, got %s", *duration, *warmup)
+	case *runID == "" || len(*runID) > maxRunIDLen:
+		return fmt.Errorf("-run-id must be 1 to %d characters, got %q", maxRunIDLen, *runID)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -50,20 +63,27 @@ func run() error {
 		"interval", interval.String(),
 		"target", *target,
 		"duration", duration.String(),
-		"event_rate", *eventRate)
+		"event_rate", *eventRate,
+		"conns", *conns,
+		"warmup", warmup.String(),
+		"run_id", *runID)
 
-	s := NewSim(*target, *cameras, *eventRetries)
+	s := NewSim(*target, *conns, *eventRetries, *runID)
 	start := time.Now()
-	s.Run(ctx, *cameras, *interval, *eventRate)
+	lat := s.Run(ctx, *cameras, *interval, *warmup, *eventRate)
 
-	elapsed := time.Since(start)
+	measured := time.Since(start) - *warmup
 	total := s.accepted.Load() + s.rejected.Load() + s.other.Load() + s.netErrors.Load()
-	lat := s.Latencies()
+	var perSec int
+	// a ctrl+c during the warmup leaves nothing measured
+	if measured > 0 {
+		perSec = int(float64(total) / measured.Seconds())
+	}
 
 	slog.Info("simulation finished",
-		"took", elapsed.Round(time.Millisecond).String(),
+		"took", max(measured, 0).Round(time.Millisecond).String(),
 		"requests", total,
-		"req_per_sec", int(float64(total)/elapsed.Seconds()),
+		"req_per_sec", perSec,
 		"accepted", s.accepted.Load(),
 		"rejected", s.rejected.Load(),
 		"other", s.other.Load(),
