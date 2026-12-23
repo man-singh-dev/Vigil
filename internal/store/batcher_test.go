@@ -14,16 +14,17 @@ import (
 	"github.com/man-singh-dev/vigil/internal/model"
 )
 
-// fakeWriter records every call and returns err for the first failFirst calls, or for every call when failFirst is 0
+// fakeWriter records every call and returns err for the first failFirst calls, or for every call when failFirst is 0; each successful call reports duplicates
 type fakeWriter struct {
-	mu        sync.Mutex
-	batches   [][]eventDoc
-	err       error
-	failFirst int
-	flushed   chan int
+	mu         sync.Mutex
+	batches    [][]eventDoc
+	err        error
+	failFirst  int
+	duplicates int
+	flushed    chan int
 }
 
-func (f *fakeWriter) InsertEvents(_ context.Context, docs []eventDoc) error {
+func (f *fakeWriter) InsertEvents(_ context.Context, docs []eventDoc) (int, int, error) {
 	f.mu.Lock()
 	f.batches = append(f.batches, docs)
 	calls := len(f.batches)
@@ -33,10 +34,10 @@ func (f *fakeWriter) InsertEvents(_ context.Context, docs []eventDoc) error {
 	case f.flushed <- len(docs):
 	default:
 	}
-	if f.failFirst > 0 && calls > f.failFirst {
-		return nil
+	if err != nil && (f.failFirst == 0 || calls <= f.failFirst) {
+		return 0, 0, err
 	}
-	return err
+	return len(docs) - f.duplicates, f.duplicates, nil
 }
 
 func (f *fakeWriter) recover() {
@@ -240,17 +241,20 @@ func TestBatcherConcurrentAdd(t *testing.T) {
 func TestBatcherRetries(t *testing.T) {
 	errTemporary := errors.New("temporary")
 	tests := []struct {
-		name        string
-		retries     int
-		failFirst   int
-		retryable   bool
-		wantCalls   int
-		wantWritten int64
-		wantFailed  int64
-		wantUnsaved int64
-		wantRetries int64
+		name           string
+		retries        int
+		failFirst      int
+		duplicates     int
+		retryable      bool
+		wantCalls      int
+		wantWritten    int64
+		wantDuplicates int64
+		wantFailed     int64
+		wantUnsaved    int64
+		wantRetries    int64
 	}{
 		{name: "fails twice then succeeds", retries: 3, failFirst: 2, retryable: true, wantCalls: 3, wantWritten: 3, wantRetries: 2},
+		{name: "retry finds duplicates", retries: 3, failFirst: 1, duplicates: 2, retryable: true, wantCalls: 2, wantWritten: 1, wantDuplicates: 2, wantRetries: 1},
 		{name: "out of retries", retries: 2, retryable: true, wantCalls: 3, wantUnsaved: 3, wantRetries: 2},
 		{name: "not retryable", retries: 3, retryable: false, wantCalls: 1, wantFailed: 3},
 		{name: "zero retries", retries: 0, retryable: true, wantCalls: 1, wantUnsaved: 3},
@@ -258,7 +262,7 @@ func TestBatcherRetries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := &fakeWriter{err: errTemporary, failFirst: tt.failFirst}
+			f := &fakeWriter{err: errTemporary, failFirst: tt.failFirst, duplicates: tt.duplicates}
 			cfg := testConfig(3, time.Hour, tt.retries)
 			// the breaker opens on the last attempt so Close doesn't try the batch again
 			cfg.BreakerThreshold, cfg.BreakerCooldown = tt.retries+1, time.Hour
@@ -284,6 +288,9 @@ func TestBatcherRetries(t *testing.T) {
 			}
 			if got := b.Written(); got != tt.wantWritten {
 				t.Errorf("Written = %d, want %d", got, tt.wantWritten)
+			}
+			if got := b.Duplicates(); got != tt.wantDuplicates {
+				t.Errorf("Duplicates = %d, want %d", got, tt.wantDuplicates)
 			}
 			if got := b.Failed(); got != tt.wantFailed {
 				t.Errorf("Failed = %d, want %d", got, tt.wantFailed)

@@ -63,6 +63,7 @@ func publishMetrics(h *api.Handler, pool *ingest.Pool, reg *registry.Registry, b
 			"worker_panics":        pool.Panics(),
 			"cameras":              reg.Len(),
 			"events_written":       batcher.Written(),
+			"events_duplicates":    batcher.Duplicates(),
 			"events_failed":        batcher.Failed(),
 			"events_retries":       batcher.Retries(),
 			"events_buffered":      batcher.Buffered(),

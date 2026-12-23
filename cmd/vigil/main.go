@@ -136,7 +136,7 @@ func run() error {
 	if err := batcher.Close(flushCtx); err != nil {
 		return errors.Join(serveErr, fmt.Errorf("flush events: %w", err))
 	}
-	slog.Info("events stored", "written", batcher.Written(), "failed", batcher.Failed(), "retries", batcher.Retries(), "buffered", batcher.Buffered(), "dropped", batcher.Dropped(), "unsaved", batcher.Unsaved())
+	slog.Info("events stored", "written", batcher.Written(), "duplicates", batcher.Duplicates(), "failed", batcher.Failed(), "retries", batcher.Retries(), "buffered", batcher.Buffered(), "dropped", batcher.Dropped(), "unsaved", batcher.Unsaved())
 
 	closeCtx, cancelClose := context.WithTimeout(context.Background(), mongoCloseTimeout)
 	defer cancelClose()

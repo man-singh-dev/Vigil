@@ -169,7 +169,8 @@ C1 was run twice with nearly the same result. The first run had 51,178 rejection
 ### What I concluded
 
 - **Every event that got through was stored exactly once, in every scenario.** The MongoDB count matched `events − events_lost` to the event.
-- **Retries are safe.** In C1, camsim retried 29,370 times, resending the same bytes (same `event_id`, same `ts`), and MongoDB holds **zero duplicates**. The unique index on `(camera_id, event_id)` refuses the copies, and `InsertEvents` treats duplicate-key errors as success.
+- **Retries lose nothing.** In C1, camsim retried 29,370 times, resending the same bytes (same `event_id`, same `ts`), and every event that got through is in MongoDB. These retries followed `429` rejections, so the earlier attempt was never stored: zero duplicates is expected here, and the run **doesn't exercise the unique index**.
+- **Real duplicates came later.** In the [Step 4.2 run with 1,024 connections](#maximum-sustained-ingest-rate-step-42), 12 events were resent after client timeouts although Vigil had accepted them. The unique index on `(camera_id, event_id)` refused the copies, `InsertEvents` treated the duplicate-key errors as success, and each event was stored once.
 - **With batching, the workers are not the bottleneck.** Scenario B shrank Vigil to 2 workers and a 50-slot queue, and it still handled ~4,500 requests/s with zero rejections. A worker only updates the registry and hands the event to the batcher, which is very cheap.
 - **Batching is what makes that possible.** Changing only the batch size from 500 to 1 turned zero rejections into 52,654 (65% of requests). With one database write per event, the batcher falls behind, `Add` blocks, the 2 workers get stuck, the queue fills, and Vigil returns 429s. This is the backpressure chain working as designed.
 - **A slow database hurts requests that never touch it.** In C1, heartbeats were rejected too (only 28,280 of 80,934 requests accepted), because they share the queue with events. Separate queues for heartbeats and events would isolate them. Not implemented.
@@ -307,7 +308,7 @@ Events stored: 34,873 of 34,873 and 61,880 of 61,880, and 58,152 of 58,152 in th
 ### Limits
 
 - Vigil and camsim share one machine, so the numbers are lower bounds.
-- `events_written` counts a duplicate as written, so it can exceed the stored count after client retries.
+- In these runs `events_written` counted a duplicate as written, so it could exceed the stored count after client retries. Since Step 3.8, duplicates are counted separately in `events_duplicates`.
 
 ---
 

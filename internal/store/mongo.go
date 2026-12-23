@@ -50,32 +50,37 @@ func (s *Store) Close(ctx context.Context) error {
 	return s.client.Disconnect(ctx)
 }
 
-// InsertEvents writes docs in one unordered InsertMany; duplicates count as success because they are already stored, which makes retries safe
-func (s *Store) InsertEvents(ctx context.Context, docs []eventDoc) error {
+// InsertEvents writes docs in one unordered InsertMany and returns how many were new; duplicates are not an error because they are already stored, which makes retries safe
+func (s *Store) InsertEvents(ctx context.Context, docs []eventDoc) (inserted, duplicates int, err error) {
 	if len(docs) == 0 {
-		return nil
+		return 0, 0, nil
 	}
-	_, err := s.events.InsertMany(ctx, docs, options.InsertMany().SetOrdered(false))
-	if err != nil && !onlyDuplicates(err) {
-		return fmt.Errorf("insert events: %w", err)
+	_, err = s.events.InsertMany(ctx, docs, options.InsertMany().SetOrdered(false))
+	if err == nil {
+		return len(docs), 0, nil
 	}
-	return nil
+	duplicates, ok := onlyDuplicates(err)
+	if !ok {
+		return 0, 0, fmt.Errorf("insert events: %w", err)
+	}
+	return len(docs) - duplicates, duplicates, nil
 }
 
-func onlyDuplicates(err error) bool {
+// onlyDuplicates returns how many documents were refused as duplicates, or false if anything else went wrong
+func onlyDuplicates(err error) (int, bool) {
 	var bwe mongo.BulkWriteException
 	if !errors.As(err, &bwe) {
-		return false
+		return 0, false
 	}
 	if bwe.WriteConcernError != nil || len(bwe.WriteErrors) == 0 {
-		return false
+		return 0, false
 	}
 	for _, we := range bwe.WriteErrors {
 		if we.Code != duplicateKeyCode {
-			return false
+			return 0, false
 		}
 	}
-	return true
+	return len(bwe.WriteErrors), true
 }
 
 // IsRetryable reports whether err may pass on a retry (network error, timeout, no reachable server); a cancelled context never does because the caller wants to stop

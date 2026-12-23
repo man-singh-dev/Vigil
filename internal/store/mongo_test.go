@@ -51,30 +51,32 @@ func TestOnlyDuplicates(t *testing.T) {
 	other := mongo.BulkWriteError{WriteError: mongo.WriteError{Index: 1, Code: 121}}
 
 	tests := []struct {
-		name string
-		err  error
-		want bool
+		name      string
+		err       error
+		wantCount int
+		wantOK    bool
 	}{
-		{name: "all duplicates", err: mongo.BulkWriteException{WriteErrors: []mongo.BulkWriteError{dup, dup}}, want: true},
-		{name: "wrapped duplicates", err: fmt.Errorf("insert: %w", mongo.BulkWriteException{WriteErrors: []mongo.BulkWriteError{dup}}), want: true},
-		{name: "duplicate plus other error", err: mongo.BulkWriteException{WriteErrors: []mongo.BulkWriteError{dup, other}}, want: false},
+		{name: "all duplicates", err: mongo.BulkWriteException{WriteErrors: []mongo.BulkWriteError{dup, dup}}, wantCount: 2, wantOK: true},
+		{name: "wrapped duplicates", err: fmt.Errorf("insert: %w", mongo.BulkWriteException{WriteErrors: []mongo.BulkWriteError{dup}}), wantCount: 1, wantOK: true},
+		{name: "duplicate plus other error", err: mongo.BulkWriteException{WriteErrors: []mongo.BulkWriteError{dup, other}}, wantOK: false},
 		{
 			name: "duplicates with write concern error",
 			err: mongo.BulkWriteException{
 				WriteErrors:       []mongo.BulkWriteError{dup},
 				WriteConcernError: &mongo.WriteConcernError{Code: 64},
 			},
-			want: false,
+			wantOK: false,
 		},
-		{name: "no write errors", err: mongo.BulkWriteException{}, want: false},
-		{name: "plain error", err: errors.New("connection reset"), want: false},
-		{name: "nil", err: nil, want: false},
+		{name: "no write errors", err: mongo.BulkWriteException{}, wantOK: false},
+		{name: "plain error", err: errors.New("connection reset"), wantOK: false},
+		{name: "nil", err: nil, wantOK: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := onlyDuplicates(tt.err); got != tt.want {
-				t.Errorf("onlyDuplicates() = %v, want %v", got, tt.want)
+			count, ok := onlyDuplicates(tt.err)
+			if count != tt.wantCount || ok != tt.wantOK {
+				t.Errorf("onlyDuplicates() = %d, %v, want %d, %v", count, ok, tt.wantCount, tt.wantOK)
 			}
 		})
 	}

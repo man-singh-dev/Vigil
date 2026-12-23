@@ -100,9 +100,9 @@ Decisions that are already implemented in the code. Each entry names the file wh
 ## Unordered inserts, and duplicates count as stored
 
 **Context:** cameras and clients retry, so the same event can arrive more than once.
-**Decision:** `InsertEvents` uses `InsertMany` with `ordered: false`, so one bad document doesn't stop the rest of the batch. If **every** error is a duplicate key (code 11000) and there is no write concern error, it returns nil: the event is already stored (`internal/store/mongo.go`).
+**Decision:** `InsertEvents` uses `InsertMany` with `ordered: false`, so one bad document doesn't stop the rest of the batch. If **every** error is a duplicate key (code 11000) and there is no write concern error, it returns no error, because the event is already stored, and reports how many were inserted and how many were duplicates (`internal/store/mongo.go`).
 **Alternatives considered:** ordered inserts (one duplicate blocks every event after it); deduplicating in memory (lost on restart and doesn't work across instances).
-**Result:** 29,370 retries of identical events produced zero duplicates in MongoDB ([benchmarks.md](benchmarks.md)).
+**Result:** 12 events resent after client timeouts, which Vigil had already accepted, were each stored once ([Step 4.2](benchmarks.md#maximum-sustained-ingest-rate-step-42)). The 29,370 retries in [Step 2.9](benchmarks.md#end-to-end-with-mongodb-step-29) followed `429` rejections, so they show that retries lose nothing but don't exercise the unique index.
 **Tradeoff:** if a batch has duplicates **and** a real error, the whole batch is counted as failed, so `Failed()` can overcount.
 
 ## A blocking Add as backpressure, and the shutdown order

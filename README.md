@@ -15,7 +15,7 @@ Vigil is a small, focused backend that simulates the ingest layer of a Video Man
 ## Highlights
 
 - **Ingest with backpressure.** `POST /v1/heartbeat` and `POST /v1/events` validate the body, push a job onto a bounded channel, and return `202`. When the channel is full, they return `429` with `Retry-After: 1` right away.
-- **Batched, idempotent storage.** Events are written to MongoDB with one `InsertMany` per 500 events or per 200ms, whichever comes first. A unique index on `(camera_id, event_id)` plus unordered inserts make resent events harmless: in a load test with **29,370 retries, MongoDB held zero duplicates**, and every event that got through was stored exactly once. [Details](docs/benchmarks.md#end-to-end-with-mongodb-step-29)
+- **Batched, idempotent storage.** Events are written to MongoDB with one `InsertMany` per 500 events or per 200ms, whichever comes first. A unique index on `(camera_id, event_id)` plus unordered inserts make resent events harmless. In a load test, **29,370 retries after `429` rejections lost nothing that got through**; a rejected request was never stored, so those retries don't exercise the unique index. Real duplicates came from a later run: **12 events resent after client timeouts were each stored once**. Details: [retries](docs/benchmarks.md#end-to-end-with-mongodb-step-29), [duplicates](docs/benchmarks.md#maximum-sustained-ingest-rate-step-42)
 - **Backpressure all the way to the camera.** If MongoDB slows down, the batcher blocks, the workers wait, the queue fills and cameras get `429`s, instead of Vigil buffering in memory until it crashes. Measured: with a deliberately tiny Vigil, batch size 500 gave **0 rejections** at ~4,500 requests/s, and batch size 1 gave **52,654**.
 - **Survives a MongoDB outage.** Failed writes are retried with backoff; after 3 failures in a row a circuit breaker stops calling MongoDB and batches go into a bounded buffer, written once MongoDB is back. Chaos test with MongoDB stopped for 30s under ~1,200 requests/s: **12,000 of 12,000 events stored, 0 rejections**. The first run of that test found that detection took ~25s and cost 1,143 events; see the bottleneck log. [Details](docs/benchmarks.md#mongodb-outage-step-34)
 - **Offline detection.** A camera is offline after 30s of silence. The API computes this on every read, so it's never stale, and a background tracker logs each `camera offline` / `camera back online` transition once.
@@ -158,7 +158,7 @@ Vigil pings MongoDB at startup and **exits if it can't reach it** within 5 secon
 go run ./cmd/vigil
 ```
 
-The server logs JSON to stdout: startup settings, `camera offline` / `camera back online` transitions, `circuit breaker changed` with the old and new state, and at shutdown, `events stored` with `written`, `failed`, `retries`, `buffered`, `dropped` and `unsaved`.
+The server logs JSON to stdout: startup settings, `camera offline` / `camera back online` transitions, `circuit breaker changed` with the old and new state, and at shutdown, `events stored` with `written`, `duplicates`, `failed`, `retries`, `buffered`, `dropped` and `unsaved`.
 
 ### Run the camera simulator
 
@@ -413,7 +413,8 @@ Only measured rows are filled in. Hardware, methodology and raw output are in [d
 | End to end, 3,000 cameras, 2 workers, 50-slot queue | ~4,500 requests/s, 0 rejections, p99 0.68 ms |
 | Same, with batch size 1 instead of 500 | 52,654 rejections (65% of requests) |
 | Events stored vs events accepted | Equal in every run (e.g. 29,876 of 29,876) |
-| Duplicates after 29,370 same-ID retries | 0 |
+| 29,370 same-ID retries after `429` rejections | Every event that got through was stored; no real duplicates, so the unique index wasn't exercised |
+| Real duplicates (12 events resent after client timeouts, 1,024 connections) | Each stored once |
 | MongoDB stopped for 30s under load (after the fix) | 12,000 of 12,000 events stored, 0 rejections, 0 lost |
 | Same test, before the fix | 9,283 stored = everything accepted, but 16,381 rejections and 1,143 events lost by cameras |
 | Max sustained ingest rate | At least ~21,000 requests/s with 0 rejections and p99 53 ms (2,000 cameras); 37,500 at 89% of target. Limited by the laptop's CPU, shared with the load generator, not by Vigil |

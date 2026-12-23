@@ -26,7 +26,7 @@ const (
 var errBreakerOpen = errors.New("circuit breaker open")
 
 type eventWriter interface {
-	InsertEvents(ctx context.Context, docs []eventDoc) error
+	InsertEvents(ctx context.Context, docs []eventDoc) (inserted, duplicates int, err error)
 }
 
 // BatcherConfig holds the limits and timings of a Batcher
@@ -50,6 +50,7 @@ type Batcher struct {
 	docs        chan eventDoc
 	done        chan struct{}
 	written     atomic.Int64
+	duplicates  atomic.Int64
 	failed      atomic.Int64
 	retried     atomic.Int64
 	buffered    atomic.Int64
@@ -175,10 +176,11 @@ func (b *Batcher) flush(batch []eventDoc, isNew bool) error {
 			b.retried.Add(1)
 		}
 
-		err := b.insert(batch)
+		inserted, duplicates, err := b.insert(batch)
 		if err == nil {
 			b.breaker.Success()
-			b.written.Add(int64(len(batch)))
+			b.written.Add(int64(inserted))
+			b.duplicates.Add(int64(duplicates))
 			return nil
 		}
 		if !b.isRetryable(err) {
@@ -208,7 +210,7 @@ func (b *Batcher) keep(batch []eventDoc, isNew bool) {
 	}
 }
 
-func (b *Batcher) insert(batch []eventDoc) error {
+func (b *Batcher) insert(batch []eventDoc) (inserted, duplicates int, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
 	defer cancel()
 	return b.w.InsertEvents(ctx, batch)
@@ -255,8 +257,11 @@ func (b *Batcher) Close(ctx context.Context) error {
 	}
 }
 
-// Written returns how many events have been written successfully
+// Written returns how many new events MongoDB has confirmed as inserted
 func (b *Batcher) Written() int64 { return b.written.Load() }
+
+// Duplicates returns how many events were already stored, by an earlier request or by a write attempt whose reply was lost
+func (b *Batcher) Duplicates() int64 { return b.duplicates.Load() }
 
 // Failed returns how many events were rejected by the database with an error that a retry can't fix
 func (b *Batcher) Failed() int64 { return b.failed.Load() }

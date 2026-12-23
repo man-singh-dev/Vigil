@@ -44,16 +44,22 @@ func TestInsertEventsIntegration(t *testing.T) {
 	b := eventDoc{EventID: "evt-2", CameraID: "cam-1", Type: "tamper", TS: now, ReceivedAt: now}
 
 	tests := []struct {
-		name string
-		docs []eventDoc
+		name           string
+		docs           []eventDoc
+		wantInserted   int
+		wantDuplicates int
 	}{
-		{name: "batch with a duplicate inside", docs: []eventDoc{a, b, a}},
-		{name: "same batch again", docs: []eventDoc{a, b}},
+		{name: "batch with a duplicate inside", docs: []eventDoc{a, b, a}, wantInserted: 2, wantDuplicates: 1},
+		{name: "same batch again", docs: []eventDoc{a, b}, wantInserted: 0, wantDuplicates: 2},
 	}
 
 	for _, tt := range tests {
-		if err := s.InsertEvents(ctx, tt.docs); err != nil {
+		inserted, duplicates, err := s.InsertEvents(ctx, tt.docs)
+		if err != nil {
 			t.Fatalf("%s: InsertEvents: %v", tt.name, err)
+		}
+		if inserted != tt.wantInserted || duplicates != tt.wantDuplicates {
+			t.Errorf("%s: inserted = %d, duplicates = %d, want %d and %d", tt.name, inserted, duplicates, tt.wantInserted, tt.wantDuplicates)
 		}
 		n, err := s.events.CountDocuments(ctx, bson.D{})
 		if err != nil {
